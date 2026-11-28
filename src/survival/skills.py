@@ -11,6 +11,11 @@ part, into prompts:
 - ``## Reading the readout``  -> the executor's system prompt (how to judge from the readout);
 - ``## Checking it worked``   -> sent with ``What to do``.
 
+A document may also carry functions (ContextBench setting, 2026-11-28; ``SCHEMA[...]["functions"]``): each in a
+fenced ``python`` code block of its own, extracted here and checked by ``survival.policy_ast`` (a syntax whitelist).
+The code is not part of any section and is not subject to the wording rules of the prose; the texts it holds are
+checked by the setting that runs it (``survival.cb_policy.function_problems``).
+
 Conditions may use only the planner state of §4.1 (``STATE``), written as ratios (0..1) and counts; a header or a
 body may not name a task, a package, a module or a function, nor an absolute token number (``validate``). The
 condition language is a small boolean expression (``and``, ``or``, ``not``, comparisons); it is parsed, never
@@ -50,12 +55,11 @@ COUNT_MAX = 100                     # a count in a condition or a parameter; any
 # What each skill may fire and which parameters it may carry: {key: kind}; kind is "ratio", "count", "flag" or a
 # tuple of allowed words.
 SCHEMA: dict[str, dict[str, Any]] = {
-    "token-reminder": {"actions": ("remind",),
+    "token-reminder": {"actions": ("remind",), "functions": ("remind",),
                        "params": {"advise": ("wrap_up", "request_topup", "either"), "repeat": "flag"}},
     "memory-compaction": {"actions": ("framework_compaction", "request_compaction", "force_compaction"),
-                          "params": {"keep_recent_turns": "count", "keep_recent_share": "ratio", "use_memory": "flag",
-                                     # ContextBench setting only (user decision 2026-11-27); read by survival.cb_run
-                                     "carry_previous_summary": ("rewrite", "verbatim", "verbatim_capped"), "summary_cap": "ratio"}},
+                          "functions": ("decide", "compact"),
+                          "params": {"keep_recent_turns": "count", "keep_recent_share": "ratio", "use_memory": "flag"}},
     "subagent-handoff": {"actions": ("suggest_handoff",),
                          "params": {"quota_share": "ratio", "mode": ("fixed", "judge")}},
     "review-repair-dispatch": {"actions": ("suggest_review", "suggest_repair"),
@@ -104,6 +108,7 @@ class Skill:
     params: dict[str, Any]
     sections: dict[str, str]
     text: str
+    functions: dict[str, str] = field(default_factory=dict, compare=False)     # name -> source (code blocks)
 
     def section(self, title: str) -> str:
         return self.sections.get(title, "")
@@ -205,6 +210,33 @@ def split_sections(body: str) -> dict[str, str]:
     return {k: v.strip() for k, v in out.items()}
 
 
+_CODE_BLOCK = re.compile(r"^```python[ \t]*\n(.*?)\n```[ \t]*$", re.S | re.M)
+_DEF = re.compile(r"^def\s+([A-Za-z_]\w*)\s*\(", re.M)
+
+
+def extract_functions(body: str, allowed: tuple[str, ...]) -> tuple[dict[str, str], str, list[str]]:
+    """(name -> source, the body without its code blocks, problems). One function per ``python`` block."""
+    from survival import policy_ast
+
+    out: dict[str, str] = {}
+    problems: list[str] = []
+    for m in _CODE_BLOCK.finditer(body):
+        src = m.group(1).strip("\n") + "\n"
+        d = _DEF.search(src)
+        name = d.group(1) if d else ""
+        if name not in allowed:
+            problems.append(f"a code block defines {name or 'no function'!r}; this document may carry: {', '.join(allowed) or 'no function'}")
+        elif name in out:
+            problems.append(f"function {name} is given twice")
+        else:
+            problems += policy_ast.check(src, name)
+            out[name] = src
+    rest = _CODE_BLOCK.sub("", body)
+    if "```" in rest:
+        problems.append("a code fence that is not a ```python block of one function")
+    return out, rest, problems
+
+
 _ABS_TOKENS = [re.compile(r"\b\d{4,}\b"), re.compile(r"\b\d+(?:\.\d+)?\s*[kKmM]\b"),
                re.compile(r"\b\d{3,}\s*(?:prompt\s+)?tokens?\b", re.I)]
 _CODE_NAME = [re.compile(r"\b[\w/.-]+\.py\b"), re.compile(r"\b[A-Za-z_]\w*\(\)"), re.compile(r"\b[a-z]\w*\.[a-z_]\w*\.[a-z_]\w*\b")]
@@ -288,6 +320,8 @@ def parse_skill(text: str, *, name: str | None = None, forbidden: set[str] | Non
         elif kind == "count":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= COUNT_MAX:
                 problems.append(f"param {k}: {v!r} is not a count (0..{COUNT_MAX})")
+    functions, body, bad = extract_functions(body, schema.get("functions", ()))
+    problems += bad
     sections = split_sections(body)
     for s in SECTIONS:
         if not sections.get(s):
@@ -295,7 +329,8 @@ def parse_skill(text: str, *, name: str | None = None, forbidden: set[str] | Non
     problems += text_problems(str(head.get("description") or "") + "\n" + body, forbidden)
     if problems:
         raise SkillError(problems)
-    return Skill(name=nm, triggers=tuple(triggers), params=dict(params), sections=sections, text=text.strip() + "\n")
+    return Skill(name=nm, triggers=tuple(triggers), params=dict(params), sections=sections, text=text.strip() + "\n",
+                 functions=functions)
 
 
 # ---------------------------------------------------------------------------------------------- skill sets

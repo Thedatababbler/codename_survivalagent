@@ -100,7 +100,31 @@ def main() -> int:
     print(json.dumps(res, indent=1))
     dirs = [d for rid in scans for d in sorted((RUN.OUT / rid).glob("r*")) if (d / "result.json").is_file()]
     print(breach.report_section([breach.scan_run(d, run_id=f"cb-{d.parent.name}-{d.name}", write=False) for d in dirs]))
+    print(policy_section(dirs))
     return 1 if res["stopped"] else 0
+
+
+def policy_section(dirs: list[Path]) -> str:
+    """The policy functions' refusals and fall-backs of these runs (each run's ``policy_log.jsonl`` and the
+    ``policy`` figures of its result): listed apart from the breach scanner's section (user decision 2026-11-28)."""
+    calls: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+    forced = asked = n = 0
+    for d in dirs:
+        pol = json.loads((d / "result.json").read_text()).get("policy")
+        if not pol:
+            continue
+        n += 1
+        for k, v in pol["calls"].items():
+            calls[k] = calls.get(k, 0) + v
+        for k, v in pol["fallback_reasons"].items():
+            reasons[k] = reasons.get(k, 0) + v
+        forced += pol["forced_compactions"]
+        asked += pol["asked_compactions"]
+    lines = ["## 策略函数的拒绝与退回", f"- 运行数：{n}；函数调用：" + "，".join(f"{k} {v}" for k, v in calls.items()),
+             f"- 退回 π_0：{sum(reasons.values())} 次" + ("（" + "；".join(f"{k} × {v}" for k, v in sorted(reasons.items())) + "）" if reasons else ""),
+             f"- 程序自己的压缩（一律用 π_0 的方式）：回滚后强制 {forced} 次，执行者调用 compact {asked} 次"]
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":

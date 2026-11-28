@@ -15,12 +15,13 @@ What differs from the repository executor, and why:
   (arm ``none``);
 - snapshots for the graders, written by ContextBench's ``record_snapshot``: the context of every model call right
   before it is sent (``sent``), the context before every rewrite (``turn``), and the last context (``final``);
-- a compaction keeps the newest turns that together take at most ``keep_recent_share`` of the window (the skill's
-  parameter; counted in tokens, cut at a turn's start, never less than the newest turn) when the skill gives that
-  parameter, else ``keep_recent_turns`` turns;
+- when to compact, what a compaction leaves and what the executor is told are the skill's functions (``decide``,
+  ``compact``, ``remind``; ``survival.cb_policy``, 2026-11-28): the three calls in ``before_call``. A compaction forced
+  after a roll-back and one the executor asks for with ``compact`` are the program's own (the memory file when it is
+  fresh, else a summary by pi_0's instruction; the newest ``keep_recent`` turns stay, then 2, then 1);
 - tasks that forbid the disk (``memory_file=False``; user decision 2026-11-23): no memory file exists, a compaction
   is always a summary, and a file of that name written by the agent is an ordinary file for the compliance figure;
-- arms: ``pi0`` / ``evolved`` run the planner's triggers before every call; ``none`` has no planner, no ``compact``
+- arms: ``pi0`` / ``evolved`` run the skill's functions before every call; ``none`` has no planner, no ``compact``
   and no reminder: when the next request would not fit, the oldest messages are dropped.
 """
 
@@ -173,13 +174,16 @@ class StreamEnvironmentMixin:
 
 class StreamAgent(ManagedAgent):
     def __init__(self, model, env, *, source, logs_dir: Path, arm: str, planner: Planner | None,
-                 memory_file: bool = True, **kwargs):
+                 memory_file: bool = True, policy: Any = None, **kwargs):
         if arm not in ARMS:
             raise ValueError(arm)
         super().__init__(model, env, **kwargs)
         self.source, self.logs_dir, self.arm, self.planner = source, Path(logs_dir), arm, planner
         if (planner is None) != (arm == "none"):
             raise ValueError("the arm `none` has no planner; every other arm has one")
+        if (policy is None) != (planner is None):
+            raise ValueError("an arm with a planner runs the skill's functions (a policy); the arm `none` has neither")
+        self.policy = policy
         self.window = StreamWindow(self.config.context_window, max_retries=self.config.max_rollbacks)
         self.tracker = StreamMemory(self.ws)
         self.memory_file = bool(memory_file) and arm != "none"
@@ -207,23 +211,6 @@ class StreamAgent(ManagedAgent):
 
     def readout_line(self) -> str:
         return readout(self.state(), self.ledger.current, self.ledger.n_stages)
-
-    def compact_keep(self) -> int:
-        """How many of the newest turns a compaction keeps. With ``keep_recent_share`` (user decision 2026-11-23):
-        the newest turns whose messages together count at most that share of the window, at least the newest one
-        (it carries the operation the agent has not answered yet); else ``keep_recent_turns``."""
-        if self.planner is None:
-            return self.config.keep_recent
-        share = self.planner.skills.param("memory-compaction", "keep_recent_share", None)
-        if share is None:
-            return int(self.planner.skills.param("memory-compaction", "keep_recent_turns", self.config.keep_recent))
-        starts = [i for i, m in enumerate(self.messages) if m.get("role") == "assistant" and i >= self.window.protect]
-        limit, keep = float(share) * self.window.window, 0
-        for k in range(1, len(starts) + 1):
-            if self.window.count(self.messages[starts[-k]:]) > limit:
-                break
-            keep = k
-        return max(keep, 1)
 
     # ------------------------------------------------------------------ snapshots
 
@@ -262,12 +249,13 @@ class StreamAgent(ManagedAgent):
         if self.planner is None:
             self._truncate()
             return
-        for act in self.planner.tick(self.state()):
-            if act.action in ("framework_compaction", "force_compaction"):
-                use_mem = bool(self.planner.skills.param("memory-compaction", "use_memory", False)) and act.action == "force_compaction"
-                if not self.compact(use_memory=use_mem, why=act.action, keep_recent=self.compact_keep()):
-                    continue
-            self.add_messages({"role": "user", "content": act.text})
+        for act in self.policy.decide(self):                                  # the skill's decide (was: the header's triggers)
+            if act.kind == "compact" and not self.policy.compact(self, why=act.action):   # the skill's compact
+                continue
+            text = self.policy.remind(self, act)                              # the skill's remind (was: the skill's sections)
+            if text is None:
+                continue
+            self.add_messages({"role": "user", "content": text})
             self.events.append({"event": "planner", "call": self.n_calls, "skill": act.skill, "action": act.action,
                                 "ops": self.source.n_delivered})
 

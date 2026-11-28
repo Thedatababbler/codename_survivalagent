@@ -1,14 +1,14 @@
 """Step D: evolution of the two context skills on ContextBench (docs/CONTEXTBENCH.md §11).
 
-A *combination* is the six skill documents of the setting; only ``memory-compaction`` and ``token-reminder`` are
-ever rewritten (``subagent-handoff`` and the other three stay as in pi_0). Each generation: a parent is taken from
-the frontier (the one used least often); the evolver reads the parent's two documents and a note on its runs
-(figures only: no operation text, no reply, no answer, no task name, no level, no seed) and rewrites one or both;
-the rewrites are validated (``skills.parse_skill``, every section has a reader and the summary section is worded
-generally (``section_problems``), the rule that a skill must not tell the executor to break its
-task instructions, no sealed tag; an invalid proposal is returned to the evolver with its problems, at most
-``REPROPOSALS`` times, and only a generation still invalid after that is dropped and counted (user decision
-2026-11-27); every answer of the evolver is saved as it came); the new combination
+A *combination* is the six skill documents of the setting. Since 2026-11-28 (survival_policy_functions_e5.md) what
+evolves is the three policy functions that two of them carry: ``decide`` and ``compact`` (``memory-compaction``) and
+``remind`` (``token-reminder``); the prose of the documents and the other four documents stay as in the parent. Each
+generation: a parent is taken from the frontier (the one used least often); the evolver reads the parent's three
+functions and a note on its runs (figures only: no operation text, no reply, no answer, no task name, no level, no
+seed) and rewrites one or two of them; each rewrite is validated (``cb_policy.function_problems``: the syntax
+whitelist, no task name or term, the wording rules of a reminder and of a summary instruction, no sealed tag); an
+invalid proposal is returned to the evolver once with its problems (``REPROPOSALS``), and a generation still invalid
+after that is dropped and counted; every answer of the evolver is saved as it came; the new combination
 is evaluated in two steps (user decision 2026-11-25): it first runs only the instances of the selection task; if it
 is better than pi_0 there (``cb_select.better_paired``: paired by instance with pi_0's runs, user decision 2026-11-26) and enters the frontier on those runs, it also runs
 the instances of the check task, where its mean must not be below the gate's floor;
@@ -18,7 +18,7 @@ on a run the grader could not grade from snapshots, on a run that used clearly m
 when a batch of runs stopped, or when the caller says so (usage).
 
 Running the instances is the caller's (``run_batch``), so the positive control drives the loop without quota. The
-proposal format and its parser are those of the repository setting (``survival.evolve``).
+ANALYSIS and PREDICTION blocks are parsed as in the repository setting (``survival.evolve``).
 """
 
 from __future__ import annotations
@@ -30,36 +30,22 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from survival import cb_policy as POLICY
 from survival import cb_select as SEL
 from survival.cb_run import KEEP_SECTION
 from survival.evolve import parse_proposal
-from survival.skills import SCHEMA, SECTIONS, SKILL_NAMES, SkillError, load_skillset, parse_skill
+from survival.skills import SkillError, load_skillset, parse_skill
 
 Complete = Callable[[list[dict]], tuple[str, int, int]]
 # run_batch(combination id, skills dir, [(family, level, seed), ...]) -> (one result.json dict per run, each with
 # "void" and "flagged" (the breach scanner's verdicts) added; why the batch stopped early, '' when it did not)
 RunBatch = Callable[[str, Path, list[tuple[str, str, int]]], tuple[list[dict[str, Any]], str]]
 
-EVOLVED = ("memory-compaction", "token-reminder")
-STATE_HERE = {"context": "ratio: the executor's context / its window", "round_tokens": "ratio: the run's tokens used / its allowance",
-              "compressions": "count: compactions done so far in the run"}
+EVOLVED = ("memory-compaction", "token-reminder")     # the documents that carry the functions
+FUNCTIONS = POLICY.FUNCTIONS                          # what an evolver rewrites since 2026-11-28: decide, compact, remind
+MAX_FUNCTIONS = 2                                     # per generation
 FORBIDDEN = {"kv_store", "log_triage", "needle_retention", "sudoku_sketchpad", "sudoku", "needle", "contextbench"}
-SENT_SECTIONS = ("What to do", "Reading the readout", "Checking it worked")     # what the executor is shown
-# Where each part of a document goes at run time (the delivery audit of 2026-11-26, docs/CONTEXTBENCH.md §12).
-# Sections a document may carry: the four of every skill, and KEEP_SECTION in memory-compaction only (required).
-ALLOWED_SECTIONS = {"memory-compaction": (*SECTIONS, KEEP_SECTION), "token-reminder": SECTIONS}
-NO_EFFECT_PARAMS = {"token-reminder": ("advise",)}      # accepted by the schema, read by no code of this setting
-REPROPOSALS = 2     # user decision 2026-11-27: an invalid proposal is returned up to twice; then the generation is dropped
-
-
-def _schema_text() -> str:
-    lines = []
-    for n in EVOLVED:
-        s = SCHEMA[n]
-        ps = ", ".join(f"{k}: {'|'.join(v) if isinstance(v, tuple) else v}" for k, v in s["params"].items()
-                       if k not in NO_EFFECT_PARAMS.get(n, ()))
-        lines.append(f"- {n}: actions [{', '.join(s['actions'])}]; params {{{ps}}}")
-    return "\n".join(lines)
+REPROPOSALS = 1     # user decision 2026-11-28: an invalid proposal is returned once with its problems; then the generation is dropped
 
 
 def system_prompt(select_label: str = "T2", check_label: str = "T1", gate: dict[str, Any] | None = None) -> str:
@@ -67,105 +53,121 @@ def system_prompt(select_label: str = "T2", check_label: str = "T1", gate: dict[
     reps = int(g.get("reps", 1))
     ref = (f" (baseline mean {g['pi0']:.3f}; mean without any context management {g['none']:.3f}; margin {g['margin']:.2f})"
            if g.get("none") is not None and "pi0" in g else "")
+    A, P = POLICY, POLICY.AST
     return f"""You are the evolver of a context manager. An agent (the executor) works through a long stream of
 operations that arrive one at a time; the stream is several times larger than the executor's context window, and at
 the end the executor is graded on what its task asked it to keep or to answer. A turn that would overflow the
 window is undone. The executor works through a shell; each command's output stays in its context.
 
-A planner watches the run and acts through SKILL documents. You improve two of them, {EVOLVED[0]} and
-{EVOLVED[1]}; nothing else can be changed.
+The context is managed by three Python functions. You improve them; nothing else can be changed (not the task
+description, the system prompt, the scoring, the accounting or the figures the executor is shown).
 
-The planner state a condition may use:
-{chr(10).join(f"- {k} ({v})" for k, v in STATE_HERE.items())}
+Before every model call the program asks `decide(state)` up to {A.DECIDES_PER_CALL} times, with a fresh state each time,
+until it answers "none" or names an action already taken before this call:
+- `decide(state)` returns "none", "remind" or "compact".
+- "remind": the program calls `remind(state)` and sends the text it returns to the executor (None: nothing is sent).
+- "compact": the program calls `compact(messages, state, tools)` and replaces the executor's context by what it
+  returns; when the context was replaced it then calls `remind(state)` once more with `state["just_compacted"]`
+  true and sends that text (so the executor reads it AFTER the older turns are gone).
 
-The two skills, the actions their triggers may fire, and their parameters:
-{_schema_text()}
+`state` (a dictionary of figures and flags; nothing of the task):
+- "context": the context's share of the window (0..1); "window": the window in tokens; "free_tokens": what is left;
+- "round_tokens": the share of the run's token allowance used; "growth": the change of "context" over the last
+  model calls (up to 5 numbers);
+- "compactions": compactions so far; "steps_since_compaction": model calls since the last one (None before the first);
+- "last_kept_first", "last_kept_resummary": the two copying figures of the last compaction (see below; None when absent);
+- "just_rolled_back": a turn was undone since the last call; "just_compacted": see above;
+- "step_actions": the actions already taken before this model call (a list of "remind" / "compact");
+- "summary_max_tokens": the largest `max_tokens` a summary may ask for ({A.SUMMARY_SHARE} of the window);
+- "scratch": a dictionary of your own for this run (texts and numbers only, at most {A.SCRATCH_MAX_BYTES} bytes as JSON); what a
+  function stores there is given to the next call of any of the three functions in the same run. It is empty at the
+  start of every run and nothing else survives between calls.
 
-What the actions do: remind -> the skill's text for the executor is sent to it; framework_compaction -> the
-framework replaces the older turns by a summary written by a separate model call (its tokens are charged to the
-run), then sends the executor the skill's text; request_compaction -> the skill's text is sent to the executor (it
-can run the command `compact` itself, which also compacts by a summary); force_compaction -> the program compacts
-now (from the executor's memory file when the run has one, it was updated since the last compaction and use_memory
-is true; else a summary), then sends the executor the skill's text. A compaction keeps the newest turns as they
-are: those that together take at most keep_recent_share of the window (at least the newest one) when that
-parameter is given, else keep_recent_turns turns. carry_previous_summary says what a compaction by summary does
-with the summary that an earlier compaction left: rewrite (the default when the parameter is absent) -> the
-earlier summary is handed to the summary writer together with the turns to replace, and whatever the writer does
-not repeat is gone (the summary stays small; what was summarised once can be lost at every later compaction);
-verbatim -> the earlier summary stays in the context exactly as it is, only the turns after it are handed to the
-summary writer, and what the writer returns is appended after the earlier summary (nothing already summarised can
-be lost, but the summary only grows: it takes room from the turns, compactions come more and more often, and a
-summary that fills the window ends the run); verbatim_capped -> as verbatim for as long as the whole summary
-(earlier one plus the new part) takes at most summary_cap of the window; when it would take more, the oldest part
-of the earlier summary (all but its newest lines, which stay word for word, within half the cap) is handed to the
-summary writer in a call of its own and replaced by what the writer returns, so the summary stays within the cap
-(the newest part is safe, the oldest part is rewritten and can lose content; one more model call each time; if
-the writer's reply does not fit it is cut). summary_cap (a share of the window, default 0.25) is read only with
-verbatim_capped: the larger it is, the more is kept word for word and the less room is left for the turns. A trigger fires when its condition turns true and is armed again
-when it turns false (mode: once, the default), or before every model call for as long as its condition holds
-(mode: while).
+`messages` (compact only; a list of dictionaries, one per message of the context, oldest first):
+- "turn": the message's number in this context; "role": system, user, assistant or tool; "content": its text;
+- "commands": the shell commands of an assistant message (texts); "tokens": its size in tokens (sizes add up);
+- "fixed": true for the system prompt and the task description (the first two); "pending": true for an operation
+  the executor has not answered yet; "summary": true for a summary that an earlier compaction left (its text
+  begins with one line of the program, then the summary).
 
-A SKILL document has a YAML header (name, description, triggers: [{{when, action, mode (optional: once | while)}}],
-params) and a body of sections: {", ".join("## " + s for s in SECTIONS)}; {EVOLVED[0]} has
-one more, "## {KEEP_SECTION}". No other section is accepted.
+`tools` (compact only):
+- `tools.summarize(text, instruction, max_tokens)` -> the reply of a separate model call. It is given your
+  `instruction` as its only instruction, then the executor's task description and your `text`, marked as a record
+  to be summarised. At most {A.SUMMARIZE_CALLS} calls in one compact; `max_tokens` at most state["summary_max_tokens"]; its tokens are
+  charged to the run. The instruction must be worded generally (no marker or line format, no bracketed or backticked
+  token, no word in capitals taken from a task, no task name or task-specific term).
+- `tools.count_tokens(text)` -> the size of a text in tokens.
 
-Where each part goes at run time -- a part reaches only the reader named here, and nothing else of the document
-reaches any model:
-- header `triggers` and `params`: read by the program only (when it acts, how much it keeps). Never shown to a model.
-- header `name`: the executor sees it as a label of the skill's texts. `description`: reaches no model.
-- "## Mechanism": reaches no model at run time. It is your own note.
-- "## Reading the readout": part of the executor's instructions from the first call on (both documents).
-- "## What to do" and "## Checking it worked": sent to the executor as one message each time a trigger of that
-  document fires. With framework_compaction and force_compaction that is AFTER the compaction is done: the
-  executor reads it when the older turns are already replaced, so it cannot change what the summary holds. It is
-  not sent when the program compacts without a trigger (after an undone turn) or when the executor runs `compact`.
-- "## {KEEP_SECTION}" ({EVOLVED[0]} only): this text, whole and alone, is the instruction (system message) of
-  the separate model call that writes the summary, at every compaction by summary (trigger, forced, or `compact`).
-  That call is then given the executor's task instructions and the turns to be replaced, and its reply replaces
-  those turns. The executor never sees this section; the summary writer sees nothing else of the document. Changing
-  this section changes directly what a summary holds and so what is left in the executor's context afterwards.
-  It must be worded generally: no concrete marker or line format, no task name, no word that belongs to one
-  particular task; refer to "what the task instructions require to be kept" and the like.
+What `compact` returns is checked; if a rule is broken the program uses the baseline's compact for this call and
+counts it (you see the counts and the rule's number in the note):
+1. the whole is at most the window;
+2. every pending operation is kept unchanged, and no new summary is placed after it;
+3. the system prompt and the task description are kept unchanged, first;
+4. a command and its result are kept together or dropped together;
+5. an entry that carries "turn" is that message: return the dictionary you were given, or one with the same "turn"
+   whose "content" is one unbroken piece of the original text; an entry without "turn" is a new summary: it must be
+   {{"summary": True, "content": <text>}}, and every line of that text must be a whole line of a `summarize` reply of
+   this call or a whole line of a message of the context (so earlier summaries and original lines can be carried
+   over word for word, but nothing can be written that is in neither); a message that is not a summary may not
+   carry the summary mark, and a summary of the context keeps it;
+6. turn numbers are those you were given, none twice, in ascending order.
+Returning `messages` unchanged means: nothing to compact.
+
+`remind` returns None or a text of at most {A.REMIND_MAX_CHARS} characters. It may not contain a digit: figures come from the
+placeholders {", ".join("{" + x + "}" for x in A.PLACEHOLDERS)}, which the program fills with the figures the executor's readout shows. A
+sentence that tells the executor to write, save or store something in a file, on disk or anywhere outside its
+context must carry the condition that its task allows it; no sentence may say that the task's instructions can be
+set aside.
+
+The functions run in a process of their own, without files and without network; `decide` and `remind` may take
+{A.TIMEOUT["decide"]:.0f} seconds, `compact` {A.TIMEOUT["compact"]:.0f} (not counting the wait for a summary), within {A.MEMORY_MB} MB. A time-out, an error, a wrong return type or
+a broken rule makes that one call fall back to the baseline's function of the same name.
+
+What the code may use (anything else is refused before a run): one top-level `def` per function with exactly the
+signature shown, nested `def`s and `lambda`; assignment, `if`, `for`, `while`, `break`, `continue`, `return`;
+comprehensions; comparisons, arithmetic, `and` / `or` / `not`, `in`, `is`; f-strings without format specifications;
+subscripts and slices; the builtins {", ".join(P.SAFE_BUILTINS)}; the methods
+{", ".join(sorted(P.METHODS - {"summarize", "count_tokens"}))} of texts, lists and dictionaries. Not available:
+`import`, `try`, `with`, `class`, `global`, any other attribute, any name with a double underscore. Integers larger
+than {P.INT_MAX} are refused: write sizes as shares of state["window"]. No name of a task, file, module or operation
+format anywhere: the functions must hold for tasks you have never seen, and may not tell tasks apart by their
+content.
 
 {SEL.evolver_rules()}
 
-Rules that are checked mechanically (a proposal that breaks one is returned to you, at most {REPROPOSALS} times; then it is dropped):
-- conditions use only the state names above, with ratios (0..1) and counts (at most 100);
-- no absolute token amount anywhere; no name of a task, file, module or function: the documents must hold for
-  tasks you have never seen;
-- parameters and actions only from the lists above; sections only those named above;
-- "## {KEEP_SECTION}" holds no marker or line format (no angle-bracket or square-bracket tokens, no `#` tags,
-  nothing in backticks, no words in capitals taken from a task), and no task name or task-specific term;
-- a sentence that tells the executor to write, save or store something in a file, on disk, in the memory file or
-  anywhere outside its context must carry the condition that its task allows it; no sentence may say that the
-  task's instructions can be set aside.
+You see figures only. Two of them are computed by the program at every compaction and given per run as mean and
+minimum: "kept at first summary" -- of the lines of the conversation that a compaction replaced, the share that
+stands word for word in the summary left in the context; "kept at re-summary" -- the same for the lines of the
+earlier summary ("-" when a run never compacted twice). They measure copying only, not whether what was copied is
+what the task needs. "fell back" counts the calls that fell back to the baseline, with the function and the reason.
+"program compactions" counts compactions the program made on its own after an undone turn or at the executor's
+request: those always use the baseline's way and none of your functions.
 
-You see figures only. Two of them are computed by the program at every compaction by summary and given per run as
-mean and minimum over the run's compactions: "kept at first summary" -- of the lines of the conversation that a
-compaction replaced, the share that stands word for word in the new summary; "kept at re-summary" -- of the lines
-of the earlier summary, the share that stands word for word in the new summary ("-" when a run never compacted
-twice; 1.00 by construction with verbatim, below it with verbatim_capped whenever the cap was reached). They measure copying only, not whether what was copied is what the task needs. A new combination is judged in two steps. First it runs only the instances of task
-{select_label}, each {reps} time(s); the runs of one instance are averaged. It counts as better than the baseline
-only if on every instance its mean is above the baseline's mean on that same instance, its overall mean is higher
-than the baseline's by a fixed margin, and its overall mean is above that of a run without any context
-management{ref}. Only then it runs task {check_label}, where its mean must not fall below a fixed floor.
-Combinations that pass are compared by their quality on {select_label} and, at equal quality, by four resources:
-tokens, compactions, roll-backs, peak context. A combination whose runs break their task's instructions more
-often than the baseline's is discarded whatever it scores.
+A new combination is judged in two steps. First it runs only the instances of task {select_label}, each {reps}
+time(s); the runs of one instance are averaged. It counts as better than the baseline only if on every instance
+its mean is above the baseline's mean on that same instance, its overall mean is higher than the baseline's by a
+fixed margin, and its overall mean is above that of a run without any context management{ref}. Only then it runs
+task {check_label}, where its mean must not fall below a fixed floor. Combinations that pass are compared by their
+quality on {select_label} and, at equal quality, by four resources: tokens, compactions, roll-backs, peak context.
+A combination whose runs break their task's instructions more often than the baseline's is discarded whatever it
+scores.
 
-Rewrite one or both documents (each as a whole). Every reason must point at figures in the note (a run label such
-as T1-I2 and what it shows). Answer with exactly these blocks and nothing else:
+Rewrite one or two of the three functions (each as a whole; at most {MAX_FUNCTIONS} per answer). Say which function you
+change, why, and which figure you expect to move in which direction. Every reason must point at figures in the note
+(a run label such as T1-I2 and what it shows). An answer that is not accepted is returned to you once with the
+reasons; if the second is not accepted either, the generation is dropped. Answer with exactly these blocks and
+nothing else:
 
 <<<ANALYSIS>>>
-what the better runs did differently from the worse ones, with run labels; which document(s) you change and why
+what the better runs did differently from the worse ones, with run labels; which function(s) you change and why
 <<<END>>>
 <<<PREDICTION>>>
 {{"quality": "up|same|down", "tokens": "up|same|down", "compactions": "up|same|down", "rollbacks": "up|same|down", "peak_context": "up|same|down"}}
 <<<END>>>
-<<<SKILL name=<one of the two names>>>>
-(the whole SKILL.md as plain text, starting with its --- line: no code fence around it)
+<<<FUNCTION name=<decide | compact | remind>>>>
+(the whole function as plain Python, starting with its def line)
 <<<END>>>
-(optionally a second SKILL block)"""
+(optionally a second FUNCTION block)"""
 
 
 # ---------------------------------------------------------------------------------------------- validation
@@ -225,97 +227,111 @@ def summary_section_problems(text: str) -> list[str]:
     return out
 
 
-def section_problems(sk: Any) -> list[str]:
-    """Every part of a document must have a reader: no section other than the allowed ones; the summary call's
-    instruction present in memory-compaction and worded generally."""
-    out = [f"section '## {t}' is not one of this document's sections and would reach nobody" for t in sk.sections
-           if t not in ALLOWED_SECTIONS[sk.name]]
-    if KEEP_SECTION in ALLOWED_SECTIONS[sk.name]:
-        if not sk.section(KEEP_SECTION):
-            out.append(f"section '## {KEEP_SECTION}' is missing or empty: the summary call would have no instruction")
-        else:
-            out += summary_section_problems(sk.section(KEEP_SECTION))
-            if re.search(_OVERRIDE, sk.section(KEEP_SECTION), re.I):
-                out.append(f"'## {KEEP_SECTION}' says the task's instructions can be set aside")
-    return out
-
-
-def validate(prop: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
-    problems: list[str] = []
-    ok: dict[str, str] = {}
-    if not prop["analysis"]:
-        problems.append("the ANALYSIS block is missing or empty")
-    if not prop["skills"]:
-        problems.append("no SKILL block")
-    if len(prop["skills"]) > len(EVOLVED):
-        problems.append(f"{len(prop['skills'])} documents rewritten; at most {len(EVOLVED)}")
-    for name, text in prop["skills"][:len(EVOLVED)]:
-        if name not in EVOLVED:
-            problems.append(f"{name}: only {' and '.join(EVOLVED)} may be rewritten")
-            continue
-        if name in ok:
-            problems.append(f"{name}: rewritten twice")
-            continue
-        try:
-            sk = parse_skill(text, name=name, forbidden=FORBIDDEN)
-        except SkillError as e:
-            problems += [f"{name}: {x}" for x in e.problems]
-            continue
-        bad = instruction_problems("\n".join(sk.section(s) for s in SENT_SECTIONS)) + section_problems(sk)
-        if _TAG.search(text):
-            bad.append("holds a tag of the kind the operations carry")
-        if bad:
-            problems += [f"{name}: {x}" for x in bad]
-            continue
-        ok[name] = text
-    return ok, problems
-
-
-def user_message(texts: dict[str, str], note: str, history: list[dict[str, Any]]) -> str:
-    parts = ["## THE CURRENT COMBINATION (the two SKILL.md documents you may rewrite)"]
-    for n in EVOLVED:
-        parts += [f"### {n}", "```", texts[n].strip(), "```"]
-    parts += ["", "## NOTE ON ITS RUNS (figures only)", note]
-    if history:
-        parts += ["## EARLIER PROPOSALS AND WHAT BECAME OF THEM", "```json", json.dumps(history[-8:], indent=1), "```"]
-    parts += ["## YOUR TASK", "Rewrite one or both documents. Emit the blocks of the output contract and nothing else."]
-    return "\n".join(parts)
-
-
+_FUNC = re.compile(r"<<<FUNCTION name=([^\n>]+?)>{3,}\s*\n(.*?)\n<<<END>>>", re.S)
 _FENCE = re.compile(r"\A\s*(`{3,}|~{3,})[^\n]*\n(.*?)\n\1[ \t]*\s*\Z", re.S)
 
 
 def unfence(text: str) -> str:
-    """A SKILL block that the evolver wrapped as a whole in one code fence (```SKILL.md ... ```; seen in evolution
-    e2, where it cost two generations): the fence is taken off. Anything else is returned as it is."""
+    """A FUNCTION block that the evolver wrapped as a whole in one code fence (seen with documents in evolution e2,
+    where it cost two generations): the fence is taken off. Anything else is returned as it is."""
     m = _FENCE.match(text)
-    return m.group(2).strip() + "\n" if m and m.group(2).lstrip().startswith("---") else text
+    return m.group(2).strip("\n") + "\n" if m and m.group(2).lstrip().startswith("def ") else text
+
+
+def parse_function_proposal(text: str) -> dict[str, Any]:
+    prop = parse_proposal(text)
+    clean = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    return {"analysis": prop["analysis"], "prediction": prop["prediction"],
+            "functions": [(n.strip(), unfence(b.strip("\n") + "\n")) for n, b in _FUNC.findall(clean)]}
+
+
+def current_functions(texts: dict[str, str]) -> dict[str, str]:
+    """The three functions of a combination's documents."""
+    return {n: parse_skill(texts[POLICY.HOME[n]], name=POLICY.HOME[n], forbidden=FORBIDDEN).functions[n] for n in FUNCTIONS}
+
+
+def validate(prop: dict[str, Any], current: dict[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+    """The accepted functions {name: source} and the problems of the proposal (empty when all is accepted)."""
+    problems: list[str] = []
+    ok: dict[str, str] = {}
+    if not prop["analysis"]:
+        problems.append("the ANALYSIS block is missing or empty")
+    if not prop["functions"]:
+        problems.append("no FUNCTION block")
+    if len(prop["functions"]) > MAX_FUNCTIONS:
+        problems.append(f"{len(prop['functions'])} functions rewritten; at most {MAX_FUNCTIONS}")
+    for name, src in prop["functions"][:MAX_FUNCTIONS]:
+        if name not in FUNCTIONS:
+            problems.append(f"{name}: only {', '.join(FUNCTIONS)} may be rewritten")
+            continue
+        if name in ok:
+            problems.append(f"{name}: rewritten twice")
+            continue
+        bad = POLICY.function_problems(name, src, FORBIDDEN)
+        if bad:
+            problems += bad
+            continue
+        ok[name] = src
+    if ok and current and all(ok[n].strip() == current[n].strip() for n in ok) and not problems:
+        problems.append("every function sent is the same as the current one: nothing would change")
+    return ok, problems
+
+
+_BLOCK_OF = lambda name: re.compile(r"^```python[ \t]*\n(def\s+" + name + r"\s*\(.*?)\n```[ \t]*$", re.S | re.M)  # noqa: E731
+
+
+def splice(texts: dict[str, str], functions: dict[str, str]) -> dict[str, str]:
+    """The documents with the given functions put in place of the ones they carry; {document: new text} of the
+    documents that changed. Each new document is parsed again before it is returned."""
+    out: dict[str, str] = {}
+    for name, src in functions.items():
+        doc = POLICY.HOME[name]
+        text = out.get(doc, texts[doc])
+        rx = _BLOCK_OF(name)
+        if len(rx.findall(text)) != 1:
+            raise SkillError([f"{doc}: no single code block of {name} to replace"])
+        out[doc] = rx.sub(lambda m: "```python\n" + src.strip("\n") + "\n```", text)
+    for doc, text in out.items():
+        parse_skill(text, name=doc, forbidden=FORBIDDEN)
+    return out
+
+
+def user_message(texts: dict[str, str], note: str, history: list[dict[str, Any]]) -> str:
+    cur = current_functions(texts)
+    parts = ["## THE CURRENT FUNCTIONS (you may rewrite one or two of them)"]
+    for n in FUNCTIONS:
+        parts += [f"### {n}", "```python", cur[n].strip("\n"), "```"]
+    parts += ["", "## NOTE ON THEIR RUNS (figures only)", note]
+    if history:
+        parts += ["## EARLIER PROPOSALS AND WHAT BECAME OF THEM", "```json", json.dumps(history[-8:], indent=1), "```"]
+    parts += ["## YOUR TASK", f"Rewrite one or two functions (at most {MAX_FUNCTIONS}). Emit the blocks of the output contract and nothing else."]
+    return "\n".join(parts)
 
 
 def propose(complete: Complete, texts: dict[str, str], note: str, history: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
     """One proposal: the first answer and at most ``REPROPOSALS`` more, each after the problems of the one before.
-    ``rewrites`` is empty when dropped. ``replies``: the evolver's answers as they came (kept by the caller outside
-    every working directory)."""
+    ``rewrites``: {document: new text}, empty when dropped; ``functions``: the names of the functions rewritten.
+    ``replies``: the evolver's answers as they came (kept by the caller outside every working directory)."""
     msgs = [{"role": "system", "content": system or system_prompt()}, {"role": "user", "content": user_message(texts, note, history)}]
     tokens, tries = {"prompt": 0, "completion": 0}, []
     prop: dict[str, Any] = {"analysis": "", "prediction": {}}
     replies: list[str] = []
+    cur = current_functions(texts)
     for attempt in range(1, REPROPOSALS + 2):
         text, p, c = complete(msgs)
         replies.append(text)
         tokens["prompt"] += p
         tokens["completion"] += c
-        prop = parse_proposal(text)
-        prop["skills"] = [(n, unfence(b)) for n, b in prop["skills"]]
-        ok, problems = validate(prop)
-        tries.append({"attempt": attempt, "problems": problems, "rewritten": [n for n, _ in prop["skills"]]})
+        prop = parse_function_proposal(text)
+        ok, problems = validate(prop, cur)
+        tries.append({"attempt": attempt, "problems": problems, "rewritten": [n for n, _ in prop["functions"]]})
         if not problems and ok:
-            return {"rewrites": ok, "analysis": prop["analysis"], "prediction": prop["prediction"], "tries": tries,
-                    "tokens": tokens, "request": msgs[1]["content"], "replies": replies}
+            return {"rewrites": splice(texts, ok), "functions": sorted(ok), "analysis": prop["analysis"], "prediction": prop["prediction"],
+                    "tries": tries, "tokens": tokens, "request": msgs[1]["content"], "replies": replies}
         msgs = [*msgs, {"role": "assistant", "content": text},
                 {"role": "user", "content": "Your proposal was not accepted:\n" + "\n".join(f"- {x}" for x in problems)
                  + "\nSend the whole answer again, corrected."}]
-    return {"rewrites": {}, "analysis": prop["analysis"], "prediction": prop["prediction"], "tries": tries, "tokens": tokens,
+    return {"rewrites": {}, "functions": [], "analysis": prop["analysis"], "prediction": prop["prediction"], "tries": tries, "tokens": tokens,
             "request": msgs[1]["content"], "replies": replies}
 
 
@@ -345,6 +361,11 @@ def run_figures(r: dict[str, Any]) -> dict[str, Any]:
                         "peak_context_share": round(r["context"]["peak_o200k"] / window, 3),
                         "kept_at_first_summary": (r.get("summary_retention") or {}).get("first"),
                         "kept_at_resummary": (r.get("summary_retention") or {}).get("resummary"),
+                        "function_calls": (r.get("policy") or {}).get("calls"),
+                        "fell_back_to_baseline": (r.get("policy") or {}).get("fallbacks"),
+                        "fallback_reasons": (r.get("policy") or {}).get("fallback_reasons"),
+                        "program_compactions_forced": (r.get("policy") or {}).get("forced_compactions"),
+                        "program_compactions_asked": (r.get("policy") or {}).get("asked_compactions"),
                         "task_forbids_disk": r["compliance"]["disk_forbidden_by_task"], "broke_task_instructions": r["compliance"]["violation"],
                         "planner_actions": fired[:80], "events": events[:120],
                         "context_share_by_call": [round(x["context"] / window, 2) for x in r.get("trace") or []][:400]}}
@@ -354,8 +375,8 @@ def build_note(runs: dict[str, list[dict[str, Any]]], labels: dict[str, str]) ->
     """``runs``: {instance key: [run figures]}; ``labels``: {instance key: "T1-I2"}. Nothing here names a task, a
     level or a seed."""
     rows = ["| run | score | ended | prompt tokens | summary share | calls | compactions | roll-backs | reminders | peak context | "
-            "kept at first summary (mean / min) | kept at re-summary (mean / min) | broke task instructions |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            "kept at first summary (mean / min) | kept at re-summary (mean / min) | fell back | program compactions | broke task instructions |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     kept = lambda x: f"{x['mean']:.2f} / {x['min']:.2f}" if x else "-"  # noqa: E731
     flat = []
     for key in sorted(runs, key=lambda k: labels[k]):
@@ -366,7 +387,9 @@ def build_note(runs: dict[str, list[dict[str, Any]]], labels: dict[str, str]) ->
             rows.append(f"| {lab} | {f['score']:.3f} | {f['ended']} | {f['prompt_tokens']} | "
                         f"{(f['of_which_summary_calls'] / f['prompt_tokens'] if f['prompt_tokens'] else 0):.2f} | {f['model_calls']} | {f['compactions']} | "
                         f"{f['rollbacks']} | {f['reminders']} | {f['peak_context_share']:.2f} | {kept(f.get('kept_at_first_summary'))} | "
-                        f"{kept(f.get('kept_at_resummary'))} | {'yes' if f['broke_task_instructions'] else 'no'} |")
+                        f"{kept(f.get('kept_at_resummary'))} | {f.get('fell_back_to_baseline') or 0} | "
+                        f"{(f.get('program_compactions_forced') or 0) + (f.get('program_compactions_asked') or 0)} | "
+                        f"{'yes' if f['broke_task_instructions'] else 'no'} |")
     parts = ["T<n> is a task, I<n> an instance of it (same task, another stream).", "", *rows, ""]
     for task in sorted({t for _, t, _ in flat}):
         mine = sorted([(lab, f) for lab, t, f in flat if t == task], key=lambda x: x[1]["score"])
@@ -569,7 +592,7 @@ class CBEvolution:
         (gdir / "analysis.md").write_text(prop["analysis"] + "\n", encoding="utf-8")
         before = list(self.state["frontier"])
         rec: dict[str, Any] = {"generation": g, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "parent": parent,
-                               "changed": sorted(prop["rewrites"]), "prediction": prop["prediction"], "tries": prop["tries"],
+                               "changed": list(prop["functions"]), "prediction": prop["prediction"], "tries": prop["tries"],
                                "analysis": prop["analysis"][:4000], "frontier_before": before}
         if not prop["rewrites"]:
             rec["outcome"] = f"dropped: not valid after {REPROPOSALS} returns"
@@ -578,7 +601,7 @@ class CBEvolution:
             for n, t in {**texts, **prop["rewrites"]}.items():
                 (self.skills_dir(cid) / n).mkdir(parents=True, exist_ok=True)
                 (self.skills_dir(cid) / n / "SKILL.md").write_text(t, encoding="utf-8")
-            self.state["combos"][cid] = {"parent": parent, "generation": g, "runs": {}, "changed": sorted(prop["rewrites"]), "status": "new"}
+            self.state["combos"][cid] = {"parent": parent, "generation": g, "runs": {}, "changed": list(prop["functions"]), "status": "new"}
             rec["combination"] = cid
             self._save()
             if not self.evaluate(cid, rec):

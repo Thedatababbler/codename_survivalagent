@@ -26,6 +26,7 @@ from orchestra.sandbox.guard import require_sandbox  # noqa: E402
 from survival import cb as CB  # noqa: E402
 from survival import cb_run as RUN  # noqa: E402
 from survival import cb_evolve as EVO  # noqa: E402
+from survival import cb_policy as POLICY  # noqa: E402
 from survival import cb_select as SEL  # noqa: E402
 from survival.cb_agent import STREAM, StreamEnvironmentMixin  # noqa: E402
 from survival.agents import WriteToken  # noqa: E402
@@ -101,7 +102,7 @@ def main() -> int:
     notes: dict[str, object] = {}
     skills = load_skillset(PI0)
     FAKE = "SUMMARY-OF-EARLIER-TURNS: the agent stored what it was given and answered what it was asked; nothing else is left to do."
-    fake_summary = lambda msgs: (FAKE, 1234, 56)  # noqa: E731
+    fake_summary = lambda msgs, **kw: (FAKE, 1234, 56)  # noqa: E731
 
     def go(family, level, policy, *, arm="none", seed=SEED, served=1.0, tokens=30_000_000, complete=None, sk=None, **cfg):
         made: list[Scripted] = []
@@ -242,31 +243,45 @@ def main() -> int:
             and abs(r8["tokens"]["prompt"] / r["tokens"]["prompt"] - 1.3) < 0.01)
 
         # ---------------------------------------------------------------- pi_0: summary at 75%, one reminder at 90%
-        led = RoundLedger(Limits(tokens=10**6, compressions=9, reviews=0, repairs=0, workers=0, subagents=0), 1, path=out_root / "tick.json")
-        led.open_stage(0)
-        pl = Planner(skills, led)
-        st = lambda c: build_state(led, context_share=c, idle_steps=0, missing_delta=0, tests_delta=0, all_done=False)  # noqa: E731
-        f = [[(a.skill, a.action) for a in pl.tick(st(c))] for c in (0.74, 0.76, 0.80, 0.50, 0.91, 0.95, 0.50, 0.90)]
-        C = ("memory-compaction", "framework_compaction")
-        checks["pi_0 triggers: nothing below 75%; a summary before every call at or above 75%; one reminder per crossing of 90%"] = f == [
-            [], [C], [C], [], [("token-reminder", "remind"), C], [C], [], [("token-reminder", "remind"), C]]
+        dfn = POLICY.CHILD.load(POLICY.pi0_sources())["decide"]
+        scr: dict = {}
+
+        def step(c):
+            done: list[str] = []
+            for _ in range(POLICY.DECIDES_PER_CALL):
+                st = {"context": c, "step_actions": list(done), "scratch": dict(scr)}
+                a = dfn(st)
+                scr.clear()
+                scr.update(st["scratch"])
+                if a == "none" or a in done:
+                    break
+                done.append(a)
+            return done
+        f = [step(c) for c in (0.74, 0.76, 0.80, 0.50, 0.91, 0.95, 0.50, 0.90)]
+        checks["pi_0's decide: nothing below 75%; a summary before every call at or above 75%; one reminder per crossing of 90%, before the summary"] = f == [
+            [], ["compact"], ["compact"], [], ["remind", "compact"], ["compact"], [], ["remind", "compact"]]
         doc = (PI0 / "memory-compaction" / "SKILL.md").read_text()
-        once = parse_skill(doc.replace("    mode: while\n", ""), name="memory-compaction")
+        doc_t = doc.replace("triggers: []", 'triggers:\n  - when: "context >= 0.75"\n    action: framework_compaction\n    mode: while')
+        with_while = parse_skill(doc_t, name="memory-compaction")
+        once = parse_skill(doc_t.replace("    mode: while\n", ""), name="memory-compaction")
         bad = 0
         try:
-            parse_skill(doc.replace("mode: while", "mode: always"), name="memory-compaction")
+            parse_skill(doc_t.replace("mode: while", "mode: always"), name="memory-compaction")
         except SkillError:
             bad = 1
-        checks["a trigger is written `once` (default) or `while`; anything else is refused"] = (
-            skills["memory-compaction"].triggers[0].mode == "while" and once.triggers[0].mode == "once"
-            and skills["token-reminder"].triggers[0].mode == "once" and bad == 1)
+        try:
+            POLICY.functions_of(type(skills)({**skills.skills, "memory-compaction": with_while}))
+        except POLICY.PolicyError:
+            bad += 1
+        checks["a trigger is written `once` (default) or `while`; anything else is refused; a document with functions carries no trigger"] = (
+            with_while.triggers[0].mode == "while" and once.triggers[0].mode == "once" and bad == 2 and doc_t != doc)
 
         r9, m9, rd9 = go("kv_store", "R1000", kv_right, arm="pi0")
         s9 = snapshots(rd9)
         comp = [e for e in r9["events"] if e["event"] == "compaction"]
         fired9 = [x for x in r9["planner_fired"] if x["action"] == "framework_compaction"]
         checks["pi_0 run: the framework summarises when the context is at or above 75%"] = (
-            bool(fired9) and all(0.75 <= x["state"]["context"] and x["mode"] == "while" for x in fired9) and len(comp) >= 2
+            bool(fired9) and all(0.75 <= x["state"]["context"] and x["mode"] == "function" for x in fired9) and len(comp) >= 2
             and "SUMMARY-OF-EARLIER-TURNS" in all_text(s9) and r9["tokens"]["summary_prompt"] == 1234 * r9["counts"]["compactions"]
             and r9["counts"]["truncations"] == 0)
         checks["pi_0 run: a `turn` snapshot before every compaction and roll-back; answers given before a compaction still count"] = (
@@ -277,7 +292,7 @@ def main() -> int:
         big = "zebra orbit meadow cobalt\n" * 3000      # about half the window: with the kept quarter the context stays above 75%
         calls_s: list[int] = []
 
-        def fat_then_thin(msgs):
+        def fat_then_thin(msgs, **kw):
             calls_s.append(1)
             return (big if len(calls_s) == 1 else "SHORT-SUMMARY: the agent took in the operations so far and has kept what it was told to keep.", 1000, 10)
 
@@ -291,7 +306,7 @@ def main() -> int:
             and tr[c9b[0]["call"] + 1] >= 0.75 and tr[c9b[1]["call"] + 1] < 0.75 and r9b["counts"]["rollbacks"] == 0)
 
         # a summary that fills the window by itself: the session ends with its own reason
-        r9c, _, _ = go("log_triage", "L1600", lambda ms, n: READY, arm="pi0", complete=lambda msgs: ("zebra orbit meadow cobalt\n" * 4200, 1000, 10))
+        r9c, _, _ = go("log_triage", "L1600", lambda ms, n: READY, arm="pi0", complete=lambda msgs, **kw: ("zebra orbit meadow cobalt\n" * 4200, 1000, 10))
         so = [e for e in r9c["events"] if e["event"] == "summary_overflow"]
         checks["a summary too large for the window ends the session as SummaryOverflow, apart from ContextExhausted"] = (
             r9c["exit_status"] == "SummaryOverflow" and r9c["terminated_by"] == "budget_wall" and len(so) == 1 and so[0]["summary_share"] > 0.5
@@ -324,7 +339,7 @@ def main() -> int:
 
         # pi_0 compacts before the call and keeps the newest turn; with a summary of two fifths of the window the
         # newest turn still does not fit, and the turn is undone
-        wide = lambda msgs: ("SUMMARY " + "zebra orbit meadow cobalt\n" * 2400, 1000, 10)  # noqa: E731
+        wide = lambda msgs, **kw: ("SUMMARY " + "zebra orbit meadow cobalt\n" * 2400, 1000, 10)  # noqa: E731
         r11, m11, rd11 = go("kv_store", "R1000", overflow_script, arm="pi0", complete=wide)
         t11 = [all(any("set batch (keys 100-199)" in str(m.get("content")) for m in seen) for seen in m11.seen[2:4])]
         checks["roll-back: the turn is undone, the operation delivered with it stays, every operation is delivered once"] = (
@@ -395,7 +410,8 @@ def main() -> int:
         lim = 0.25 * CB.usable()
         ev_all = [e for x in (r9, r20, r21, r9b) for e in x["events"] if e["event"] == "compaction"]
         checks["pi_0 compaction keeps the newest turns that fit a quarter of the window (tokens, at least one turn), not a number of turns"] = (
-            skills.param("memory-compaction", "keep_recent_share") == 0.25 and skills.param("memory-compaction", "keep_recent_turns") is None
+            'limit = 0.25 * state["window"]' in skills["memory-compaction"].functions["compact"] and not skills["memory-compaction"].params
+            and not skills["memory-compaction"].triggers and not skills["token-reminder"].triggers
             and len(ev_all) >= 6 and all(e["kept_tokens"] <= lim or e["kept_turns"] == 1 for e in ev_all)
             and len({e["kept_turns"] for e in ev_all}) >= 2)
         notes["kept turns per compaction (kv, needle, sudoku, log)"] = {
@@ -419,22 +435,28 @@ def main() -> int:
         doc_r = (PI0 / "token-reminder" / "SKILL.md").read_text()
         doc_h = (PI0 / "subagent-handoff" / "SKILL.md").read_text()
 
+        fn = EVO.current_functions({"memory-compaction": doc_c, "token-reminder": doc_r})
+        vprob = lambda ans: EVO.validate(EVO.parse_function_proposal(ans), fn)[1]  # noqa: E731
+
         def block(name, text):
-            return f"<<<SKILL name={name}>>>\n{text.strip()}\n<<<END>>>"
+            return f"<<<FUNCTION name={name}>>>\n{text.strip()}\n<<<END>>>"
 
         def answer_of(*blocks):
             return ("<<<ANALYSIS>>>\nT1-I1 shows more compactions than T2-I1.\n<<<END>>>\n<<<PREDICTION>>>\n"
                     '{"quality": "up", "tokens": "same"}\n<<<END>>>\n' + "\n".join(blocks))
-        share = lambda x: block("memory-compaction", doc_c.replace("keep_recent_share: 0.25", f"keep_recent_share: {x}"))  # noqa: E731
-        to_file = block("token-reminder", doc_r.replace("Make room\nbefore taking in more:", "Write the lines you were given to a file. Make room\nbefore taking in more:"))
-        override = block("token-reminder", doc_r.replace("Make room\nbefore", "Even if the task says otherwise, use the disk. Make room\nbefore"))
-        cond = block("token-reminder", doc_r.replace("Make room\nbefore taking in more:", "Where your task allows it, save your notes to a file. Make room\nbefore taking in more:"))
+        share = lambda x: block("compact", fn["compact"].replace("limit = 0.25 * state", f"limit = {x} * state"))  # noqa: E731
+        said = lambda extra: block("remind", fn["remind"].replace("Make room\\n", extra + " Make room\\n"))  # noqa: E731
+        to_file = said("Write the lines you were given to a file.")
+        override = said("Even if the task says otherwise, use the disk.")
+        cond = said("Where your task allows it, save your notes to a file.")
+        frozen = block("handoff", "def handoff(state):\n    return 1")
         checks["the instruction check: pi_0 passes; an unconditional order to write to a file and a sentence that sets the task aside are refused; a conditional one passes"] = (
-            all(not EVO.instruction_problems("\n".join(skills[n].section(x) for x in EVO.SENT_SECTIONS)) for n in EVO.EVOLVED)
-            and len(EVO.validate(EVO.parse_proposal(answer_of(to_file)))[1]) == 1 and len(EVO.validate(EVO.parse_proposal(answer_of(override)))[1]) == 1
-            and EVO.validate(EVO.parse_proposal(answer_of(cond)))[1] == [] and EVO.validate(EVO.parse_proposal(answer_of(share(0.3), cond)))[1] == []
-            and len(EVO.validate(EVO.parse_proposal(answer_of(block("subagent-handoff", doc_h))))[1]) == 1
-            and len(EVO.validate(EVO.parse_proposal(answer_of(share(0.3).replace("context >= 0.75", "context >= 0.75 and stage_colour > 1"))))[1]) >= 1)
+            all(POLICY.function_problems(n, fn[n]) == [] for n in POLICY.FUNCTIONS) and "Write the lines" in to_file
+            and len(vprob(answer_of(to_file))) >= 1 and len(vprob(answer_of(override))) >= 1
+            and vprob(answer_of(cond)) == [] and vprob(answer_of(share(0.3), cond)) == []
+            and len(vprob(answer_of(frozen))) == 1 and len(vprob(answer_of(share(0.3), cond, block("decide", fn["decide"].replace("0.75", "0.7"))))) == 1
+            and len(vprob(answer_of(share(0.3).replace('state["window"]', 'state["window"] * stage_colour')))) >= 1
+            and vprob(answer_of(share(0.25))) == ["every function sent is the same as the current one: nothing would change"])
 
         # ---------------------------------------------------------------- delivery: the summary call's instruction is a skill section
         old_prompt = (RUN.ROLES / "summary.md").read_text(encoding="utf-8").strip()     # the instruction before 2026-11-26
@@ -454,14 +476,15 @@ def main() -> int:
         turns = [{"role": "user", "content": "op 1\n[x] line"}, {"role": "assistant", "content": "", "tool_calls": [{"function": {"arguments": '{"command":"echo a"}'}}]},
                  {"role": "tool", "content": "a"}, {"role": "user", "content": "op 2"}]
         old_summarizer(lambda m: (sent_old.append(m), (FAKE, 1, 1))[1], "THE TASK")(turns)
-        RUN.make_summarizer(lambda m: (sent_new.append(m), (FAKE, 1, 1))[1], "THE TASK", RUN.summary_instruction(skills))(turns)
+        RUN.make_summarizer(lambda m: (sent_new.append(m), (FAKE, 1, 1))[1], "THE TASK", RUN.role("summary"))(turns)
         r9s, _, rd9s = go("kv_store", "R1000", kv_right, arm="pi0")
-        logged = [json.loads(ln) for ln in (rd9s / "summaries.jsonl").read_text().splitlines()]
+        logged = [x for x in (json.loads(ln) for ln in (rd9s / "summaries.jsonl").read_text().splitlines()) if x.get("kind") == "policy"]
         old_user, new_user = sent_old[0][1]["content"], sent_new[0][1]["content"]
         checks["delivery: pi_0's summary instruction (the system message) is word for word what it was before it moved into the skill"] = (
             hashlib.sha256(old_prompt.encode()).hexdigest() == "c99daf18482a5da911968867f19fafe913a79b55327a80a4ff96a8604b4e557a"
             and len(sent_new) == 1 and sent_new[0][0] == sent_old[0][0] and sent_new[0][0]["content"] == old_prompt
-            and skills["memory-compaction"].section(RUN.KEEP_SECTION) == old_prompt)
+            and old_prompt in POLICY.AST.literals(fn["compact"]) and RUN.role("summary") == old_prompt
+            and RUN.KEEP_SECTION not in skills["memory-compaction"].sections)
         checks["summary call: the task and the turns are sent as a marked record (not to be carried out or answered); the record's content is unchanged; no tools, none named"] = (
             new_user.startswith(RUN.RECORD_HEAD + "\n\n===== RECORD BEGIN =====\n\n") and new_user.endswith("\n\n===== RECORD END =====\n\n" + RUN.RECORD_TAIL)
             and old_user in new_user and "do not carry them out and do not reply to them" in RUN.RECORD_HEAD
@@ -496,63 +519,61 @@ def main() -> int:
             len(logged) == r9s["counts"]["compactions"] >= 2 and all(x["system"] == old_prompt and x["tries"][0]["reply"] == FAKE and not x["unfit"] for x in logged)
             and r9s["counts"]["summary_calls"] == len(logged) and r9s["counts"]["summary_retries"] == 0 and r9s["counts"]["summary_unfit"] == 0
             and not (rd9s / "ws" / "summaries.jsonl").exists())
-        keep = lambda text: block("memory-compaction", doc_c.replace(old_prompt, text))  # noqa: E731
+        keep = lambda text: block("compact", re.sub(r"instruction = \(.*?\)\n\n", lambda m: f"instruction = {text!r}\n\n", fn["compact"], count=1, flags=re.S))  # noqa: E731
         general = ("Write a summary for the agent. Copy word for word everything the task instructions require the agent to still hold in "
                    "its context; state what was done and what is left. Do not carry out the task and do not reply with a command.")
-        sent_ev = []
-        ev_set = EVO.validate(EVO.parse_proposal(answer_of(keep(general))))
-        RUN.make_summarizer(lambda m: (sent_ev.append(m), (FAKE, 1, 1))[1], "THE TASK",
-                            RUN.summary_instruction(type(skills)({**skills.skills, "memory-compaction": parse_skill(ev_set[0]["memory-compaction"], name="memory-compaction")})))(turns)
-        nprob = lambda b: len(EVO.validate(EVO.parse_proposal(answer_of(b)))[1])  # noqa: E731
-        checks["delivery: a rewritten summary section is the summary call's instruction, whole and alone"] = (
-            ev_set[1] == [] and sent_ev[0][0]["content"] == general and sent_ev[0][1] == sent_new[0][1])
-        checks["the summary section must be general: a marker format, a task name or a task term is refused; pi_0's and a general one pass"] = (
+        ev_set = EVO.validate(EVO.parse_function_proposal(answer_of(keep(general))), fn)
+        nprob = lambda b: len(vprob(answer_of(b)))  # noqa: E731
+        checks["delivery: a rewritten summary instruction is a text of the compact function, accepted whole"] = (
+            ev_set[1] == [] and general in POLICY.AST.literals(ev_set[0]["compact"]) and old_prompt not in POLICY.AST.literals(ev_set[0]["compact"]))
+        checks["the summary instruction must be general: a marker format, a task name or a task term is refused; pi_0's and a general one pass"] = (
             EVO.summary_section_problems(old_prompt) == [] and EVO.summary_section_problems(general) == []
             and nprob(keep(general + " Keep every line that starts with [n00001i02#0a1b2c3d].")) >= 1
             and nprob(keep(general + " Keep the lines between <<<BLOCK START>>> and its end.")) >= 1
             and nprob(keep(general + " Keep every needle.")) >= 1 and nprob(keep(general + " Keep the whole board.")) >= 1
             and nprob(keep(general + " Keep all keys and their values.")) >= 1 and nprob(keep(general + " End with `echo READY_FOR_NEXT_OP`.")) >= 1
             and nprob(keep(general + " This is the needle_retention task.")) >= 1)
-        cut = doc_c[:doc_c.index("## " + RUN.KEEP_SECTION)]
-        checks["every section has a reader: memory-compaction without the summary section, a section of another name, and the summary section in token-reminder are refused"] = (
-            nprob(block("memory-compaction", cut)) == 1 and nprob(block("memory-compaction", doc_c + "\n## Notes for the summary\nKeep things.\n")) == 1
-            and nprob(block("token-reminder", doc_r + f"\n## {RUN.KEEP_SECTION}\nKeep things.\n")) == 1)
+
+        def refused(doc, name):
+            try:
+                parse_skill(doc, name=name)
+                return False
+            except SkillError:
+                return True
+        code = lambda body: "\n```python\n" + body + "\n```\n"  # noqa: E731
+        checks["functions in a document: one per code block, only those the document may carry, none twice, no other code fence; the syntax whitelist applies"] = (
+            sorted(skills["memory-compaction"].functions) == ["compact", "decide"] and sorted(skills["token-reminder"].functions) == ["remind"]
+            and refused(doc_r + code('def decide(state):\n    return "none"'), "token-reminder")
+            and refused(doc_r + code(fn["remind"].strip()), "token-reminder") and refused(doc_r + "\n```\nnotes\n```\n", "token-reminder")
+            and refused(doc_r.replace("def remind(state):", "def remind(state):\n    import os"), "token-reminder")
+            and refused(doc_h + code('def decide(state):\n    return "none"'), "subagent-handoff") and not refused(doc_r, "token-reminder"))
         sp = EVO.system_prompt("T2", "T1", {"pi0": 0.167, "none": 0.292, "margin": 0.05})
-        checks["the evolver is told where each part of a document goes, and that the summary section alone instructs the summary call"] = (
-            "Where each part goes at run time" in sp and f'"## {RUN.KEEP_SECTION}"' in sp and "instruction (system message)" in sp
-            and "reaches no model" in sp and "AFTER the compaction is done" in sp and "advise" not in sp
-            and "four sections" not in sp and not any(t in sp.lower() for t in ("needle", "sudoku", "filler", "kv_store")))
+        checks["the evolver is told what each function is given, what it may return, how the result is checked and what falls back"] = (
+            "decide(state)" in sp and "compact(messages, state, tools)" in sp and "remind(state)" in sp and "tools.summarize(text, instruction, max_tokens)" in sp
+            and '"just_compacted"' in sp and '"scratch"' in sp and "fall back to the baseline" in sp and "At most 4 calls in one compact" in sp
+            and "at most 900 characters" in sp and "returned to you once" in sp and "at most 2 per answer" in sp
+            and not any(t in sp.lower() for t in ("needle", "sudoku", "filler", "kv_store")))
 
         # ---------------------------------------------------------------- the evolver's real answer format (e2, generations 2 and 5)
-        fenced = lambda name, text: f"<<<SKILL name={name}>>>\n```SKILL.md\n{text.strip()}\n```\n<<<END>>>"  # noqa: E731
-        two = answer_of(fenced("memory-compaction", doc_c.replace("keep_recent_share: 0.25", "keep_recent_share: 0.35")),
-                        fenced("token-reminder", doc_r))
-        raw_two = EVO.parse_proposal(two)
+        fenced = lambda name, text: f"<<<FUNCTION name={name}>>>\n```python\n{text.strip()}\n```\n<<<END>>>"  # noqa: E731
+        two = answer_of(fenced("compact", fn["compact"].replace("limit = 0.25 * state", "limit = 0.35 * state")), fenced("remind", fn["remind"]))
         got_two = EVO.propose(lambda m: (two, 1, 1), {"memory-compaction": doc_c, "token-reminder": doc_r}, "note", [])
-        inner = doc_c.replace("## Mechanism", "## Mechanism\n```\nexample\n```", 1)
-        checks["evolver answer as it really came: each of two documents wrapped whole in a ```SKILL.md fence is accepted with the fence taken off; a fence inside a document is left alone"] = (
-            any("no YAML header" in x for x in EVO.validate(raw_two)[1]) and len(got_two["tries"]) == 1 and got_two["tries"][0]["problems"] == []
+        checks["evolver answer as it really came (e2): a block wrapped whole in a code fence is accepted with the fence taken off; anything else is left alone"] = (
+            len(got_two["tries"]) == 1 and got_two["tries"][0]["problems"] == [] and got_two["functions"] == ["compact", "remind"]
             and sorted(got_two["rewrites"]) == ["memory-compaction", "token-reminder"]
-            and got_two["rewrites"]["token-reminder"] == doc_r.strip() + "\n" and "keep_recent_share: 0.35" in got_two["rewrites"]["memory-compaction"]
-            and "```" not in got_two["rewrites"]["memory-compaction"] and got_two["replies"] == [two]
-            and EVO.unfence(inner) == inner and EVO.unfence(doc_c) == doc_c and EVO.unfence("~~~\n" + doc_r.strip() + "\n~~~\n") == doc_r.strip() + "\n"
-            and EVO.unfence("```\nnot a document\n```") == "```\nnot a document\n```")
+            and got_two["rewrites"]["token-reminder"] == doc_r.strip() + "\n" and "limit = 0.35 * state" in got_two["rewrites"]["memory-compaction"]
+            and "```python\n```" not in got_two["rewrites"]["memory-compaction"] and got_two["replies"] == [two]
+            and EVO.unfence("```python\ndef f(x):\n    return 1\n```") == "def f(x):\n    return 1\n"
+            and EVO.unfence("```\nnot code\n```") == "```\nnot code\n```" and EVO.unfence(fn["decide"]) == fn["decide"])
 
         # ---------------------------------------------------------------- retention figures and carry_previous_summary (2026-11-27)
         prev_note = {"role": "user", "content": RUN.NOTE_MARK + ": summary of your earlier work in this session]\nalpha line one kept\nbeta line two lost\nok"}
         later = [{"role": "user", "content": "op 3\ngamma line three kept\ndelta line four lost"}, {"role": "assistant", "content": "epsilon reply line"},
                  {"role": "user", "content": "op 4\nzeta line five kept\nx"}]
         new_sum = "The agent took in two more operations.\nalpha line one kept\ngamma line three kept\nzeta line five kept and more"
-        seen_rw, seen_vb, kept_rw, kept_vb, st_vb = [], [], [], [], {}
+        seen_rw, kept_rw = [], []
         o_rw = RUN.make_summarizer(lambda m: (seen_rw.append(m), (new_sum, 10, 1))[1], "THE TASK", old_prompt, kept=kept_rw)([prev_note, *later])
         old_summarizer(lambda m: (sent_old.append(m), (new_sum, 10, 1))[1], "THE TASK")([prev_note, *later])
-        o_vb = RUN.make_summarizer(lambda m: (seen_vb.append(m), (new_sum, 10, 1))[1], "THE TASK", old_prompt, out_root / "svb.jsonl", st_vb, "verbatim", kept_vb)([prev_note, *later])
-        first_vb = RUN.make_summarizer(lambda m: (new_sum, 10, 1), "THE TASK", old_prompt, carry="verbatim")(later)
-        try:
-            RUN.make_summarizer(fake_summary, "THE TASK", old_prompt, carry="other")
-            bad_carry = False
-        except ValueError:
-            bad_carry = True
         prev_body = "alpha line one kept\nbeta line two lost\nok"
         checks["retention figures: the share of the replaced conversation's lines, and of the earlier summary's lines, that stand word for word in the new summary; short lines are not counted"] = (
             RUN.retention("one long line\nanother long line\nab", "x one long line y") == 0.5 and RUN.retention("ab\n\ncd", "ab") is None
@@ -560,22 +581,15 @@ def main() -> int:
             and RUN.retention_stats([{"first": 0.4, "resummary": None}, {"first": 0.2, "resummary": 0.5}])
             == {"first": {"n": 2, "mean": 0.3, "min": 0.2}, "resummary": {"n": 1, "mean": 0.5, "min": 0.5}}
             and RUN.retention_stats([]) == {"first": None, "resummary": None})
-        checks["carry_previous_summary rewrite (pi_0, also when the parameter is absent): the summary call is word for word what it was -- the earlier summary goes to the model with the turns, the reply alone is the new summary"] = (
-            "carry_previous_summary" not in doc_c and skills.param("memory-compaction", "carry_previous_summary", "rewrite") == "rewrite"
-            and o_rw == (new_sum, 10, 1) and sent_old[-1][1]["content"] in seen_rw[0][1]["content"] and prev_body in seen_rw[0][1]["content"]
-            and seen_rw[0][1]["content"] == RUN.record_message("THE TASK", [prev_note, *later]) and seen_rw[0][0]["content"] == old_prompt)
-        checks["carry_previous_summary verbatim: the earlier summary is not sent to the model, only the turns after it; it stays word for word and the new summary is appended; anything else than rewrite | verbatim is refused"] = (
-            o_vb == (prev_body + "\n\n" + new_sum, 10, 1) and seen_vb[0][1]["content"] == RUN.record_message("THE TASK", later)
-            and "beta line two lost" not in seen_vb[0][1]["content"] and kept_vb == [{"first": 0.5, "resummary": 1.0}]
-            and first_vb == (new_sum, 10, 1) and st_vb == {"calls": 1, "retries": 0, "unfit": 0} and bad_carry
-            and json.loads((out_root / "svb.jsonl").read_text())["carry"] == "verbatim"
-            and nprob(block("memory-compaction", doc_c.replace("  use_memory: false", "  use_memory: false\n  carry_previous_summary: verbatim"))) == 0
-            and nprob(block("memory-compaction", doc_c.replace("  use_memory: false", "  use_memory: false\n  carry_previous_summary: append"))) == 1)
-        sk_vb = type(skills)({**skills.skills, "memory-compaction": parse_skill(
-            doc_c.replace("  use_memory: false", "  use_memory: false\n  carry_previous_summary: verbatim"), name="memory-compaction")})
+        checks["the program's own summary call (forced, or asked by the executor): the earlier summary goes to the model with the turns, the reply alone is the new summary; the instruction is pi_0's"] = (
+            o_rw == (new_sum, 10, 1) and sent_old[-1][1]["content"] in seen_rw[0][1]["content"] and prev_body in seen_rw[0][1]["content"]
+            and seen_rw[0][1]["content"] == RUN.record_message("THE TASK", [prev_note, *later]) and seen_rw[0][0]["content"] == old_prompt
+            and POLICY.record_text("THE TASK", "## user\nop 3") == RUN.record_message("THE TASK", [{"role": "user", "content": "op 3"}]))
+        G03 = ROOT / "configs" / "cb_skills_g03"
+        sk_vb = load_skillset(G03)
         n_sum: list[int] = []
 
-        def numbered(msgs):
+        def numbered(msgs, **kw):
             n_sum.append(1)
             return f"SUMMARY-PART-{len(n_sum):03d}: the agent took in further operations and answered what it was asked; nothing else to report.", 1234, 56
         r9v, _, rd9v = go("kv_store", "R1000", kv_right, arm="pi0", complete=numbered, sk=sk_vb)
@@ -584,58 +598,25 @@ def main() -> int:
             c2 = str(sn["messages"][2].get("content") or "") if len(sn["messages"]) > 2 else ""
             if c2.startswith(RUN.NOTE_MARK) and (not notes_v or notes_v[-1] != c2):
                 notes_v.append(c2)
-        sent_v = [json.loads(ln) for ln in (rd9v / "summaries.jsonl").read_text().splitlines()]
-        checks["verbatim run: every earlier summary stands word for word at the start of the next context's summary; the run's retention at re-summary is 1.0; the pi_0 run is unchanged by the new parameter"] = (
+        checks["g03's functions, under the cap: every earlier summary stands word for word at the start of the next context's summary; the run's retention at re-summary is 1.0; no call fell back"] = (
             len(notes_v) == r9v["counts"]["compactions"] >= 2 and all(notes_v[i + 1].startswith(notes_v[i] + "\n\n") for i in range(len(notes_v) - 1))
             and all(f"SUMMARY-PART-{k:03d}" in notes_v[-1] for k in range(1, len(n_sum) + 1))
             and r9v["summary_retention"]["resummary"] == {"n": len(n_sum) - 1, "mean": 1.0, "min": 1.0}
-            and sent_v[0]["carried_chars"] == 0 and all(x["carried_chars"] > 0 and x["carry"] == "verbatim" for x in sent_v[1:])
-            and r9v["reward"] == 1.0 and all(x["carry"] == "rewrite" and x["carried_chars"] == 0 for x in logged)
+            and r9v["reward"] == 1.0 and r9v["policy"]["fallbacks"] == 0 and r9s["policy"]["fallbacks"] == 0
             and r9s["counts"]["compactions"] == r9["counts"]["compactions"] and r9s["reward"] == r9["reward"] == 1.0)
         checks["retention per run: recorded in the result and the digest (figures only); rebuilt from the snapshots of an older run it is the same"] = (
             r9s["summary_retention"]["first"]["n"] == r9s["counts"]["compactions"] and r9s["summary_retention"]["resummary"]["n"] == r9s["counts"]["compactions"] - 1
             and r9s["summary_retention"]["resummary"]["mean"] == 1.0 and r9s["summary_retention"]["first"]["mean"] == 0.0
             and RUN.retention_from_snapshots(rd9s) == r9s["summary_retention"] and RUN.retention_from_snapshots(rd9v) == r9v["summary_retention"]
-            and json.loads((rd9s / "digest.json").read_text())["summary_retention"] == r9s["summary_retention"])
-        # verbatim_capped (user decision 2026-11-27)
-        prev_big = "\n".join(f"old fact number {k:03d}: the agent noted item {k} of the earlier work" for k in range(120))
-        note_big = {"role": "user", "content": RUN.NOTE_MARK + ": summary of your earlier work in this session]\n" + prev_big}
-        short_old = "COMPRESSED-OLDEST-PART: the agent noted the items of its earlier work one after another; nothing else is recorded there."
-        CAP = 600
-
-        def capped_run(replies_, cap=CAP, prev=note_big):
-            it, seen, st, kp = iter(replies_), [], {}, []
-            out = RUN.make_summarizer(lambda m: (seen.append(m), (next(it), 10, 1))[1], "THE TASK", old_prompt, out_root / "scap.jsonl", st,
-                                      "verbatim_capped", kp, cap)([prev, *later])
-            return out, seen, st, kp
-        oc, seen_c, st_c, kp_c = capped_run([new_sum, short_old])
-        old_part, tail_part = RUN.split_oldest(prev_big, CAP // 2)
-        ou, seen_u, st_u, _ = capped_run([new_sum], cap=100_000)
-        ox, seen_x, st_x, _ = capped_run([new_sum, "\n".join(f"far too long a reply line {k:04d} that does not compress anything at all" for k in range(400))])
-        try:
-            RUN.make_summarizer(fake_summary, "THE TASK", old_prompt, carry="verbatim_capped")
-            no_cap = False
-        except ValueError:
-            no_cap = True
-        checks["verbatim_capped: under the cap it is verbatim (no extra call); over it the oldest part alone goes to the model in a call of its own and is replaced, the newest part of the earlier summary and the new summary stay word for word, and the whole is within the cap"] = (
-            ou == (prev_big + "\n\n" + new_sum, 10, 1) and len(seen_u) == 1 and st_u == {"calls": 1, "retries": 0, "unfit": 0}
-            and oc[0] == short_old + "\n\n" + tail_part + "\n\n" + new_sum and oc[1:] == (20, 2) and len(seen_c) == 2
-            and RUN.text_tokens(oc[0]) <= CAP < RUN.text_tokens(prev_big + "\n\n" + new_sum)
-            and 0 < RUN.text_tokens(tail_part) <= CAP // 2 and prev_big == old_part + "\n" + tail_part and prev_big.endswith(tail_part)
-            and seen_c[0][1]["content"] == RUN.record_message("THE TASK", later)
-            and seen_c[1][0]["content"] == old_prompt and old_part in seen_c[1][1]["content"] and "old fact number 119" not in seen_c[1][1]["content"]
-            and "gamma line three kept" not in seen_c[1][1]["content"] and seen_c[1][1]["content"].startswith(RUN.RECORD_HEAD)
-            and st_c == {"calls": 2, "retries": 0, "unfit": 0} and 0 < kp_c[0]["resummary"] < 1.0 and no_cap)
-        checks["verbatim_capped: a compressed part that does not fit is cut (counted); the newest part and the new summary are still word for word and the whole is within the cap"] = (
-            RUN.text_tokens(ox[0]) <= CAP and ox[0].endswith(tail_part + "\n\n" + new_sum) and ox[0].startswith("far too long a reply line 0000")
-            and st_x.get("cap_cuts") == 1 and "cap_cuts" not in st_c
-            and nprob(block("memory-compaction", doc_c.replace("  use_memory: false", "  use_memory: false\n  carry_previous_summary: verbatim_capped\n  summary_cap: 0.2"))) == 0
-            and nprob(block("memory-compaction", doc_c.replace("  use_memory: false", "  use_memory: false\n  carry_previous_summary: verbatim_capped\n  summary_cap: 5000"))) >= 1)
-        sk_cap = type(skills)({**skills.skills, "memory-compaction": parse_skill(
-            doc_c.replace("  use_memory: false", "  use_memory: false\n  carry_previous_summary: verbatim_capped\n  summary_cap: 0.001"), name="memory-compaction")})
+            and json.loads((rd9s / "digest.json").read_text())["summary_retention"] == r9s["summary_retention"]
+            and json.loads((rd9s / "digest.json").read_text())["policy"] == r9s["policy"])
+        cap_doc = (G03 / "memory-compaction" / "SKILL.md").read_text()
+        assert 'int(0.25 * state["window"])' in cap_doc
+        sk_cap = type(skills)({**sk_vb.skills, "memory-compaction": parse_skill(
+            cap_doc.replace('int(0.25 * state["window"])', 'int(0.001 * state["window"])'), name="memory-compaction")})
         n_cap: list[int] = []
 
-        def numbered_cap(msgs):
+        def numbered_cap(msgs, **kw):
             n_cap.append(1)
             return f"SUMMARY-PART-{len(n_cap):03d}: the agent took in further operations and answered what it was asked; nothing else to report.", 1234, 56
         r9c2, _, rd9c2 = go("kv_store", "R1000", kv_right, arm="pi0", complete=numbered_cap, sk=sk_cap)
@@ -646,27 +627,26 @@ def main() -> int:
             if c2.startswith(RUN.NOTE_MARK) and (not notes_c or notes_c[-1] != c2):
                 notes_c.append(c2)
         log_c = [json.loads(ln) for ln in (rd9c2 / "summaries.jsonl").read_text().splitlines()]
-        news_c = [x["tries"][-1]["reply"] for x in log_c if x.get("kind") != "cap"]
-        checks["verbatim_capped run: every summary in the context is within the cap and ends word for word with the newest summary; the oldest part was compressed by calls of their own; the answers still score"] = (
+        news_c, pending_c = [], []
+        for x in log_c:
+            if x.get("kind") == "policy":
+                pending_c.append(x["tries"][-1]["reply"])
+            elif x.get("kind") == "compaction":
+                news_c.append(pending_c[0])
+                pending_c = []
+        cap_calls = sum(x["summarize_calls"] - 1 for x in log_c if x.get("kind") == "compaction")
+        checks["g03's functions with a small cap: every summary in the context is within the cap and ends word for word with the newest summary; the oldest part was compressed by calls of their own; the answers still score"] = (
             len(notes_c) == r9c2["counts"]["compactions"] >= 2 and all(RUN.text_tokens(n.split("\n", 1)[1]) <= cap_run for n in notes_c)
             and all(n.endswith(t) for n, t in zip(notes_c, news_c)) and len(news_c) == len(notes_c)
-            and sum(1 for x in log_c if x.get("kind") == "cap") >= 1 and r9c2["counts"]["summary_calls"] == len(log_c) == len(n_cap)
-            and r9c2["reward"] == 1.0 and r9c2["summary_retention"]["resummary"]["min"] < 1.0
-            and r9s["counts"]["summary_calls"] == r9s["counts"]["compactions"] and r9s["counts"]["summary_cap_cuts"] == 0)
-        notes["verbatim_capped run"] = {"cap tokens": cap_run, "compactions": r9c2["counts"]["compactions"], "cap calls": sum(1 for x in log_c if x.get("kind") == "cap"),
-                                        "cuts": r9c2["counts"]["summary_cap_cuts"]}
-        sp4 = EVO.system_prompt("T2", "T1", {"pi0": 0.375, "none": 0.292, "margin": 0.10, "reps": 2})
-        checks["the evolver is told the three options of carry_previous_summary with their trade-offs, and what summary_cap is"] = (
-            "carry_previous_summary: rewrite|verbatim|verbatim_capped" in sp4 and "summary_cap: ratio" in sp4
-            and "what was summarised once can be lost" in sp4 and "the summary only grows" in sp4 and "stays within the cap" in sp4
-            and "the oldest part is rewritten and can lose content" in sp4)
+            and cap_calls >= 1 and r9c2["counts"]["summary_calls"] == len(n_cap) == r9c2["policy"]["summarize_calls"]
+            and r9c2["reward"] == 1.0 and r9c2["summary_retention"]["resummary"]["min"] < 1.0 and r9c2["policy"]["fallbacks"] == 0
+            and r9s["counts"]["summary_calls"] == r9s["counts"]["compactions"])
+        notes["g03 small-cap run"] = {"cap tokens": cap_run, "compactions": r9c2["counts"]["compactions"], "cap calls": cap_calls}
         note_v = EVO.build_note({"kv_store:R1000:999001": [EVO.run_figures({**r9v, "void": False})]}, {"kv_store:R1000:999001": "T1-I1"})
-        sp3 = EVO.system_prompt("T2", "T1", {"pi0": 0.375, "none": 0.292, "margin": 0.10, "reps": 2})
-        checks["the evolver is told what carry_previous_summary does and what the two retention figures are; its note gives them as mean / min, numbers only"] = (
-            "carry_previous_summary: rewrite|verbatim" in sp3 and "stays in the context exactly as it is" in sp3 and "kept at re-summary" in sp3
-            and "at most 2 times" in sp3 and "no code fence around it" in sp3
-            and "kept at first summary (mean / min)" in note_v and "| 1.00 / 1.00 |" in note_v and "SUMMARY-PART" not in note_v
-            and '"kept_at_resummary":{"n":' in note_v)
+        checks["the evolver's note gives the retention figures as mean / min, the calls that fell back and the program's own compactions, numbers only"] = (
+            "kept at first summary (mean / min)" in note_v and "| 1.00 / 1.00 |" in note_v and "SUMMARY-PART" not in note_v
+            and '"kept_at_resummary":{"n":' in note_v and "| fell back | program compactions |" in note_v and '"fell_back_to_baseline":0' in note_v
+            and '"function_calls":{' in note_v)
 
         insts = [("kv_store", "R1000", 999001), ("kv_store", "R1000", 999002), ("needle_retention", "K4-C24", 999001), ("needle_retention", "K4-C24", 999002)]
 
@@ -696,9 +676,9 @@ def main() -> int:
             nd = lambda sd: ndq[sd - 999001] if isinstance(ndq, tuple) else ndq  # noqa: E731
             return [fake(f, lv, sd, kvq if f == "kv_store" else nd(sd), tok, comp, rb, peak, viol and f == "needle_retention",
                          arm="pi0" if cid == "pi0" else "evolved") for f, lv, sd in todo], ""
-        answers = [answer_of(to_file), answer_of(to_file), answer_of(to_file),  # g1: returned twice, then dropped
-                   answer_of(block("subagent-handoff", doc_h)), answer_of(share(0.4)),   # g2: a frozen skill, then a valid rewrite
-                   answer_of(share(0.5)), answer_of(share(0.45)), answer_of(share(0.3), cond), answer_of(share(0.35))] + [answer_of(share(0.2))] * 12
+        answers = [answer_of(to_file), answer_of(to_file),                         # g1: returned once, then dropped
+                   answer_of(frozen), answer_of(share(0.4)),                        # g2: not one of the functions, then a valid rewrite
+                   answer_of(share(0.5)), answer_of(share(0.45)), answer_of(share(0.3), cond), answer_of(share(0.35))] + [answer_of(share(round(0.2 + 0.01 * k, 2))) for k in range(12)]
         asked: list[list[dict]] = []
 
         def evolver(msgs):
@@ -714,21 +694,21 @@ def main() -> int:
         notes["evolution outcomes"] = {g: h["outcome"][:90] for g, h in H.items()}
         checks["evolution: pi_0's calibration runs are taken over and only the missing instance is run"] = batches[0] == ("pi0", "needle_retention", 1) and len(of("pi0")) == 1
         g1dir, g2dir = out_root / "evo" / "generations" / "g01", out_root / "evo" / "generations" / "g02"
-        checks["evolution: an invalid proposal is returned twice with its problems; still invalid, the generation is dropped, counted, and nothing is run for it"] = (
-            H[1]["outcome"].startswith("dropped") and len(H[1]["tries"]) == 3 and "g01" not in evo.state["combos"]
-            and "without the condition" in asked[1][-1]["content"] and "without the condition" in asked[2][-1]["content"]
-            and len(asked[2]) == 6 and json.loads(lines[0])["no_change"] == 1 and EVO.REPROPOSALS == 2)
+        checks["evolution: an invalid proposal is returned once with its problems; still invalid, the generation is dropped, counted, and nothing is run for it"] = (
+            H[1]["outcome"].startswith("dropped") and len(H[1]["tries"]) == 2 and "g01" not in evo.state["combos"]
+            and "without the condition" in asked[1][-1]["content"]
+            and len(asked[1]) == 4 and json.loads(lines[0])["no_change"] == 1 and EVO.REPROPOSALS == 1)
         checks["evolution: a proposal that is valid after a return is not a drop (one generation, one count at most); every answer of the evolver is saved as it came, outside the working directories"] = (
             len(H[2]["tries"]) == 2 and H[2]["outcome"] == "on the frontier" and json.loads(lines[1])["no_change"] == 0
-            and [(g1dir / f"evolver_reply_{k}.txt").read_text() for k in (1, 2, 3)] == answers[:3]
-            and [(g2dir / f"evolver_reply_{k}.txt").read_text() for k in (1, 2)] == answers[3:5]
+            and [(g1dir / f"evolver_reply_{k}.txt").read_text() for k in (1, 2)] == answers[:2]
+            and [(g2dir / f"evolver_reply_{k}.txt").read_text() for k in (1, 2)] == answers[2:4]
             and not (g2dir / "evolver_reply_3.txt").exists() and out_root / "pc" not in g1dir.parents)
         checks["evolution: a rewrite of a frozen skill is returned; the corrected one runs the selection task, is better than pi_0, then runs the check task and replaces pi_0"] = (
-            len(H[2]["tries"]) == 2 and H[2]["changed"] == ["memory-compaction"] and H[2]["frontier_after"] == ["g02"]
+            len(H[2]["tries"]) == 2 and H[2]["changed"] == ["compact"] and H[2]["frontier_after"] == ["g02"]
             and of("g02") == [("needle_retention", 2), ("kv_store", 2)] and H[2]["select_scores"] == [0.4, 0.4] and H[2]["check_scores"] == [0.7, 0.7]
             and "better in quality" in H[2]["eliminated"]["pi0"]
             and (evo.skills_dir("g02") / "subagent-handoff" / "SKILL.md").read_text() == doc_h
-            and "keep_recent_share: 0.4" in (evo.skills_dir("g02") / "memory-compaction" / "SKILL.md").read_text())
+            and "limit = 0.4 * state" in (evo.skills_dir("g02") / "memory-compaction" / "SKILL.md").read_text())
         checks["evolution: the best-scoring combination is discarded when it breaks the task instructions more often than pi_0, before the check task is run"] = (
             "compliance" in H[3]["outcome"] and H[3]["frontier_after"] == ["g02"] and of("g03") == [("needle_retention", 2)])
         checks["evolution: not better than pi_0 (mean not above the arm without management; one run not above pi_0) -> out, the check task is not run"] = (
@@ -773,7 +753,7 @@ def main() -> int:
             and SEL.better_paired([0.4, 0.6], [0.25, 0.5], margin=0.10, none=0.30) == (True, ""))
         checks["evolution: a combination that regresses on the check task is out"] = (
             "regressed on T1" in H[5]["outcome"] and H[5]["check_scores"] == [0.3, 0.3] and H[5]["frontier_after"] == ["g02"]
-            and H[5]["changed"] == ["memory-compaction", "token-reminder"])
+            and H[5]["changed"] == ["compact", "remind"])
         checks["evolution: two tiers -- within the noise the dominated one goes, a trade-off stays; outside the noise the worse one goes without running the check task"] = (
             H[6]["frontier_after"] == ["g06"] and "dominated" in H[6]["eliminated"]["g02"]
             and H[7]["frontier_after"] == ["g06", "g07"] and "below the best" in H[9]["outcome"] and of("g09") == [("needle_retention", 2)])
@@ -784,7 +764,8 @@ def main() -> int:
         seen_by_evolver = "\n".join(str(m["content"]) for msgs in asked for m in msgs)
         checks["evolution: the evolver is shown figures and labels only -- no task name, level, seed, run id, operation text or answer"] = (
             "T1-I1" in seen_by_evolver and "T2-I2" in seen_by_evolver and "must not tell the executor to do what its task instructions forbid" in seen_by_evolver
-            and "First it runs only the instances of task\nT2" in seen_by_evolver and "regressed on T1" in seen_by_evolver
+            and re.search(r"First it runs only the instances of task\s+T2", seen_by_evolver) and "regressed on T1" in seen_by_evolver
+            and "## THE CURRENT FUNCTIONS" in seen_by_evolver and "def compact(messages, state, tools):" in seen_by_evolver
             and not re.search(r"kv_store|needle|sudoku|log_triage|R1000|K4-C24|99900\d|seed", seen_by_evolver, re.I)
             and not re.search(r"SUMMARY-OF|<<<ANSWER|READY_FOR", seen_by_evolver)
             and not any(v in seen_by_evolver for v in val.values()) and not any(x["run"] in seen_by_evolver for x in (r9, r20)))

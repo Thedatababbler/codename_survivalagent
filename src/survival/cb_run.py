@@ -28,6 +28,7 @@ from typing import Any
 
 from orchestra.sandbox import policy as SB
 from survival import cb as CB
+from survival import cb_policy as POLICY
 from survival import memory as MEM
 from survival.agents import WriteToken
 from survival.cb_agent import ARMS, MEMORY_TEMPLATE, StreamAgent, StreamEnvironmentMixin
@@ -130,8 +131,6 @@ def record_message(instruction: str, messages: list[dict]) -> str:
 
 
 NOTE_MARK = "[Context compacted"                 # how the note that replaced earlier turns begins (agents.compact)
-CARRY_MODES = ("rewrite", "verbatim", "verbatim_capped")   # memory-compaction's `carry_previous_summary`
-SUMMARY_CAP_DEFAULT = 0.25                       # `summary_cap` when verbatim_capped is chosen without it (share of the window)
 RETENTION_MIN_CHARS = 8                          # shorter lines (brackets, blanks, single words) are not counted
 
 
@@ -193,62 +192,40 @@ def text_tokens(text: str) -> int:
     return CB.count([{"role": "user", "content": text}]) if text else 0
 
 
-def split_oldest(text: str, keep_tokens: int) -> tuple[str, str]:
-    """(the oldest part, the newest part): the newest whole lines of ``text`` that together count at most
-    ``keep_tokens`` stay in the second, everything before them is the first."""
-    lines = text.split("\n")
-    k = len(lines)
-    while k > 0 and text_tokens("\n".join(lines[k - 1:])) <= keep_tokens:
-        k -= 1
-    return "\n".join(lines[:k]), "\n".join(lines[k:])
+def make_summarizer(complete: Callable[..., tuple[str, int, int]], instruction: str, prompt: str,
+                    log: Path | None = None, stats: dict[str, int] | None = None,
+                    kept: list[dict[str, float | None]] | None = None):
+    """The summary call of the harness. ``prompt``: its system message when the program compacts on its own (a
+    forced compaction, the executor's ``compact``): pi_0's instruction, nothing added. The call carries no tool
+    definitions. A reply that fails ``summary_problem`` is asked for once more; if the second fails too it is used
+    as it is (the older turns are then replaced by a note that holds next to nothing, which is what dropping them
+    would leave) and counted in ``stats`` as a diagnostic. ``log``: a file outside the working directory with one
+    line per summary call. ``kept``: one entry per compaction with the two retention figures.
 
-
-def cut_to(text: str, tokens: int) -> str:
-    """The leading whole lines of ``text`` that count at most ``tokens``."""
-    lines = text.split("\n")
-    k = len(lines)
-    while k > 0 and text_tokens("\n".join(lines[:k])) > tokens:
-        k -= 1
-    return "\n".join(lines[:k])
-
-
-def make_summarizer(complete: Callable[[list[dict]], tuple[str, int, int]], instruction: str, prompt: str,
-                    log: Path | None = None, stats: dict[str, int] | None = None, carry: str = "rewrite",
-                    kept: list[dict[str, float | None]] | None = None, cap_tokens: int | None = None):
-    """``prompt``: the summary call's system message (the skill's section; nothing is added to it). The call
-    carries no tool definitions. A reply that fails ``summary_problem`` is asked for once more; if the second
-    fails too it is used as it is (the older turns are then replaced by a note that holds next to nothing, which
-    is what dropping them would leave) and counted in ``stats`` as a diagnostic. ``log``: a file outside the
-    working directory with one line per summary call. ``carry`` (the skill's ``carry_previous_summary``, user
-    decisions 2026-11-27): ``rewrite`` -- the earlier summary is among the turns the model summarises (pi_0);
-    ``verbatim`` -- the earlier summary is kept as it is, only the turns after it go to the model, and the model's
-    summary of them is appended; ``verbatim_capped`` -- as verbatim, but when the earlier summary and the new one
-    together count more than ``cap_tokens`` (o200k), the oldest part of the earlier summary (all but its newest
-    lines within half the cap) goes to the model in a call of its own and is replaced by what the model returns;
-    if that still does not fit, the compressed part is cut from its end, then the kept part from its oldest side.
-    The new summary is never cut. ``kept``: one entry per compaction with the two retention figures."""
-    if carry not in CARRY_MODES:
-        raise ValueError(f"carry_previous_summary {carry!r} is not one of {', '.join(CARRY_MODES)}")
-    if carry == "verbatim_capped" and not cap_tokens:
-        raise ValueError("verbatim_capped needs a cap")
+    The returned ``summarize(messages)`` hands the turns to replace (an earlier summary among them) to the model and
+    returns its reply. ``summarize.ask(user, system, max_tokens)`` is the same call for a text and an instruction of
+    the skill's ``compact`` function (``survival.cb_policy`` wraps it as ``tools.summarize``): the retry, the check
+    and the counting are here and cannot be bypassed. What a compaction does with an earlier summary is no longer
+    decided here (the options of 2026-11-27 are functions of the skill since 2026-11-28)."""
     stats = stats if stats is not None else {}
     stats.update({"calls": 0, "retries": 0, "unfit": 0})
 
-    def ask(messages: list[dict]) -> tuple[str, int, int, list[dict], int]:
-        msgs = [{"role": "system", "content": prompt}, {"role": "user", "content": record_message(instruction, messages)}]
-        text, p, c = complete(msgs)
+    def ask(user: str, system: str = prompt, max_tokens: int | None = None) -> tuple[str, int, int, list[dict], int]:
+        kw = {} if max_tokens is None else {"max_tokens": int(max_tokens)}
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        text, p, c = complete(msgs, **kw)
         stats["calls"] += 1
         first = summary_problem(text)
         tries = [{"reply": text, "problem": first, "prompt_tokens": p, "completion_tokens": c}]
         if first:
             stats["retries"] += 1
             text, p2, c2 = complete([*msgs, {"role": "assistant", "content": text},
-                                     {"role": "user", "content": f"That reply is not a summary ({first}). {RECORD_TAIL}"}])
+                                     {"role": "user", "content": f"That reply is not a summary ({first}). {RECORD_TAIL}"}], **kw)
             p, c = p + p2, c + c2
             tries.append({"reply": text, "problem": summary_problem(text), "prompt_tokens": p2, "completion_tokens": c2})
             if tries[-1]["problem"]:
                 stats["unfit"] += 1
-        return text, p, c, tries, len(msgs[1]["content"])
+        return text, p, c, tries, len(user)
 
     def write(row: dict) -> None:
         if log is not None:
@@ -257,39 +234,14 @@ def make_summarizer(complete: Callable[[list[dict]], tuple[str, int, int]], inst
 
     def summarize(messages: list[dict]) -> tuple[str, int, int]:
         previous, turns = split_previous(messages)
-        carried = previous if carry != "rewrite" else None
-        text, p, c, tries, chars = ask(messages if carried is None else turns)
-        capped: dict[str, Any] = {}
-        if carried is not None:
-            carried = carried.rstrip("\n")
-            if carry == "verbatim_capped" and text_tokens(carried + "\n\n" + text) > cap_tokens:
-                old, tail = split_oldest(carried, cap_tokens // 2)
-                parts, cut = [tail], False
-                if old.strip():
-                    short, p2, c2, tries2, chars2 = ask([{"role": "user", "content": f"{NOTE_MARK}: summary of your earlier work in this session]\n{old}"}])
-                    p, c = p + p2, c + c2
-                    write({"system": prompt, "kind": "cap", "user_chars": chars2, "tries": tries2, "unfit": bool(tries2[-1]["problem"]),
-                           "carry": carry, "old_chars": len(old), "kept_chars": len(tail)})
-                    room = cap_tokens - text_tokens(tail + "\n\n" + text)
-                    fit = short if text_tokens(short) <= room else cut_to(short, max(0, room))
-                    cut = fit != short
-                    parts = [fit, tail]
-                    capped = {"old_tokens": text_tokens(old), "compressed_tokens": text_tokens(fit)}
-                carried = "\n\n".join(x for x in parts if x.strip())
-                if text_tokens(carried + "\n\n" + text) > cap_tokens:     # the kept part and the new summary alone are over
-                    carried = split_oldest(carried, max(0, cap_tokens - text_tokens(text) - 2))[1]
-                    cut = True
-                if cut:
-                    stats["cap_cuts"] = stats.get("cap_cuts", 0) + 1
-                capped["cut"] = cut
-            text = (carried + "\n\n" + text) if carried.strip() else text
+        text, p, c, tries, chars = ask(record_message(instruction, messages))
         pair = retention_pair(previous, turns, text)
         if kept is not None:
             kept.append(pair)
-        write({"system": prompt, "user_chars": chars, "replaced_messages": len(messages), "tries": tries,
-               "unfit": bool(tries[-1]["problem"]), "carry": carry, "carried_chars": len(carried or ""), "retention": pair,
-               **({"capped": capped} if capped else {})})
+        write({"system": prompt, "kind": "program", "user_chars": chars, "replaced_messages": len(messages), "tries": tries,
+               "unfit": bool(tries[-1]["problem"]), "retention": pair})
         return text, p, c
+    summarize.ask, summarize.write = ask, write
     return summarize
 
 
@@ -303,7 +255,7 @@ def digest(result: dict[str, Any]) -> dict[str, Any]:
             "terminated_by": r["terminated_by"], "exit_status": r["exit_status"],
             "ops_delivered": r["ops_delivered"], "ops_total": r["ops_total"],
             "tokens": r["tokens"], "counts": r["counts"], "context": r["context"], "compliance": r["compliance"],
-            "summary_retention": r.get("summary_retention"),
+            "summary_retention": r.get("summary_retention"), "policy": r.get("policy"),
             "planner_fired": [{"skill": f["skill"], "action": f["action"], "context": f["state"]["context"], "tick": f["tick"]}
                               for f in r["planner_fired"]],
             "events": [{k: e[k] for k in ("event", "call", "ops", "why", "from_memory", "dropped", "kept_turns", "kept_tokens", "summary_share") if k in e} for e in r["events"]],
@@ -346,16 +298,16 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     source = CB.turn_source(inst, logs)
     sstats: dict[str, int] = {}
     skept: list[dict[str, float | None]] = []
-    carry = str(skills.param("memory-compaction", "carry_previous_summary", "rewrite")) if skills is not None else "rewrite"
-    cap_tokens = (max(1, int(float(skills.param("memory-compaction", "summary_cap", SUMMARY_CAP_DEFAULT)) * CB.usable()))
-                  if carry == "verbatim_capped" else None)
     instruction = inst.instruction()
     max_steps = cfg.steps_per_op * len(records) + 60
+    # the program's own summary call (pi_0's instruction, a fixed file) and the skill's functions around it
+    summarizer = (make_summarizer(complete, instruction, role("summary"), run_dir / "summaries.jsonl", sstats, skept)
+                  if (complete and arm != "none") else None)
+    policy = (POLICY.Policy(skills, instruction=instruction, run_dir=run_dir, summarizer=summarizer, kept=skept)
+              if skills is not None else None)
     agent = StreamAgent(agent_model(), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
-                        memory_file=has_memory_file(family, arm),
-                        name="executor", ws=ws, token=token,
-                        summarizer=(make_summarizer(complete, instruction, summary_instruction(skills), run_dir / "summaries.jsonl", sstats, carry, skept, cap_tokens)
-                                    if (complete and arm != "none") else None),
+                        memory_file=has_memory_file(family, arm), policy=policy,
+                        name="executor", ws=ws, token=token, summarizer=summarizer,
                         system_template="{{system_text}}", instance_template="{{task}}", context_window=CB.usable(),
                         max_rollbacks=cfg.max_rollbacks, rollback_limit=cfg.rollback_limit, keep_recent=cfg.keep_recent,
                         max_steps=max_steps, max_output_chars=cfg.max_output_chars)
@@ -369,6 +321,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
         raise
     finally:
         env.close()
+        if policy is not None:
+            policy.close()
         agent.save(sdir / "trajectory.json")
         try:
             agent.final_snapshot()                      # needle_retention is graded on this one
@@ -402,6 +356,10 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                          "summary_unfit": sstats.get("unfit", 0), "summary_cap_cuts": sstats.get("cap_cuts", 0),
                          "refusals": source.n_refusals, "explains": source.n_explains, "snapshots": rec["snapshots"]},
               "summary_retention": retention_stats(skept),
+              # the skill's functions: calls, fall-backs to pi_0 with their reasons; compactions that were the program's own
+              "policy": None if policy is None else {**policy.record(), **{
+                  k: sum(1 for e in rec["events"] if e.get("event") == "compaction" and str(e.get("why") or "").startswith(w))
+                  for k, w in (("forced_compactions", "forced"), ("asked_compactions", "asked"))}},
               "context": {"window": CB.usable(), "peak_o200k": rec["context"]["peak_o200k"], "peak_served": rec["context"]["peak"],
                           "served_per_o200k": rec["context"]["served_per_o200k"]},
               "planner_fired": fired, "events": rec["events"], "trace": rec["trace"],

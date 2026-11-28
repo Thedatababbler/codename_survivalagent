@@ -63,9 +63,9 @@ def main() -> int:
     a = ap.parse_args()
     load_env()
     CB.ensure()
-    skills = load_skillset(ROOT / "configs" / "cb_skills_pi0")
-    prompt = RUN.summary_instruction(skills)
-    share = float(skills.param("memory-compaction", "keep_recent_share"))
+    load_skillset(ROOT / "configs" / "cb_skills_pi0")
+    prompt = RUN.role("summary")        # pi_0's summary instruction (since 2026-11-28 a text of its compact function)
+    share = 0.25                        # pi_0's share of the window kept as it is
     by_task: dict[str, list[dict]] = {}
     for rd in sorted((RUN.OUT / a.round).glob("r*")):
         if not (rd / "result.json").is_file():

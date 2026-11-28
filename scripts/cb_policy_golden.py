@@ -68,14 +68,14 @@ class Scripted:
         return {"info": {"config": {"model": {"model_name": "scripted"}}}}
 
 
-def one(family: str, level: str, skills, out_root: Path) -> dict:
+def one(family: str, level: str, skills, out_root: Path, model=None) -> dict:
     calls: list[str] = []
 
     def complete(msgs, **kw):
         calls.append(hashlib.sha256(json.dumps(msgs, sort_keys=True).encode()).hexdigest())
         return stored_reply(len(calls) - 1), len(json.dumps(msgs)), 50
 
-    r = RUN.run(family, level, SEED, arm="evolved", round_id="golden", cfg=RUN.RunConfig(tokens=30_000_000), agent_model=Scripted,
+    r = RUN.run(family, level, SEED, arm="evolved", round_id="golden", cfg=RUN.RunConfig(tokens=30_000_000), agent_model=model or Scripted,
                 complete=complete, skills=skills, skills_id="x", out_root=out_root)
     rd = out_root / "golden" / r["run"]
     snaps = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((rd / "agent" / "context_snapshots").glob("turn-*.json"))}
@@ -89,6 +89,8 @@ def one(family: str, level: str, skills, out_root: Path) -> dict:
             "events": [{k: v for k, v in e.items()} for e in r["events"]],
             "ledger": {k: led.get(k) for k in ("used", "compressions", "rollbacks")},
             "policy": r.get("policy"), "run": r["run"],
+            "summary_log": [{k: v for k, v in json.loads(x).items() if k != "tries"} for x in (rd / "summaries.jsonl").read_text().splitlines()]
+            if (rd / "summaries.jsonl").is_file() else [],
             "policy_log": [json.loads(x) for x in (rd / "policy_log.jsonl").read_text().splitlines()] if (rd / "policy_log.jsonl").is_file() else [],
             "texts": sorted({str(m.get("content") or "")[:400] for p in (rd / "agent" / "context_snapshots").glob("turn-*.json")
                              for m in json.loads(p.read_text())["messages"] if str(m.get("content") or "").startswith("[planner:")})}

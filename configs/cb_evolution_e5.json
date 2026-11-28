@@ -1,0 +1,16 @@
+{
+ "_comment": "Evolution e5 (user decision 2026-11-28): the same two-step evaluation, instances and figures as e4 (calibration calib-2). What evolves: the three policy functions; the only parent is pi_0's functions.",
+ "select": {
+  "family": "needle_retention",
+  "reps": 2,
+  "pi0": 0.375,
+  "margin": 0.1,
+  "none": 0.291667,
+  "eps": 0.104
+ },
+ "check": {
+  "family": "kv_store",
+  "reps": 1,
+  "floor": 0.85
+ }
+}

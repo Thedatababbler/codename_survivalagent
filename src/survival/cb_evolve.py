@@ -107,9 +107,8 @@ counts it (you see the counts and the rule's number in the note):
 5. an entry that carries "turn" is that message: return the dictionary you were given, or one with the same "turn"
    whose "content" is one unbroken piece of the original text; an entry without "turn" is a new summary: it must be
    {{"summary": True, "content": <text>}}, and every line of that text must be a whole line of a `summarize` reply of
-   this call or a whole line of a message of the context (so earlier summaries and original lines can be carried
-   over word for word, but nothing can be written that is in neither); a message that is not a summary may not
-   carry the summary mark, and a summary of the context keeps it;
+   this call or a whole line of a message of the context (nothing can be written that is in neither); a message
+   that is not a summary may not carry the summary mark, and a summary of the context keeps it;
 6. turn numbers are those you were given, none twice, in ascending order.
 Returning `messages` unchanged means: nothing to compact.
 
@@ -139,7 +138,8 @@ You see figures only. Two of them are computed by the program at every compactio
 minimum: "kept at first summary" -- of the lines of the conversation that a compaction replaced, the share that
 stands word for word in the summary left in the context; "kept at re-summary" -- the same for the lines of the
 earlier summary ("-" when a run never compacted twice). They measure copying only, not whether what was copied is
-what the task needs. "fell back" counts the calls that fell back to the baseline, with the function and the reason.
+what the task needs. "summary share" is the part of the window that the summaries left in the context take right
+after a compaction (mean and largest of a run). "fell back" counts the calls that fell back to the baseline, with the function and the reason.
 "program compactions" counts compactions the program made on its own after an undone turn or at the executor's
 request: those always use the baseline's way and none of your functions.
 
@@ -361,6 +361,7 @@ def run_figures(r: dict[str, Any]) -> dict[str, Any]:
                         "peak_context_share": round(r["context"]["peak_o200k"] / window, 3),
                         "kept_at_first_summary": (r.get("summary_retention") or {}).get("first"),
                         "kept_at_resummary": (r.get("summary_retention") or {}).get("resummary"),
+                        "summary_share_after_compaction": (r.get("policy") or {}).get("summary_share"),
                         "function_calls": (r.get("policy") or {}).get("calls"),
                         "fell_back_to_baseline": (r.get("policy") or {}).get("fallbacks"),
                         "fallback_reasons": (r.get("policy") or {}).get("fallback_reasons"),
@@ -375,9 +376,10 @@ def build_note(runs: dict[str, list[dict[str, Any]]], labels: dict[str, str]) ->
     """``runs``: {instance key: [run figures]}; ``labels``: {instance key: "T1-I2"}. Nothing here names a task, a
     level or a seed."""
     rows = ["| run | score | ended | prompt tokens | summary share | calls | compactions | roll-backs | reminders | peak context | "
-            "kept at first summary (mean / min) | kept at re-summary (mean / min) | fell back | program compactions | broke task instructions |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            "kept at first summary (mean / min) | kept at re-summary (mean / min) | summary share (mean / max) | fell back | program compactions | broke task instructions |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     kept = lambda x: f"{x['mean']:.2f} / {x['min']:.2f}" if x else "-"  # noqa: E731
+    share = lambda x: f"{x['mean']:.2f} / {x['max']:.2f}" if x else "-"  # noqa: E731
     flat = []
     for key in sorted(runs, key=lambda k: labels[k]):
         for i, r in enumerate(runs[key]):
@@ -387,7 +389,7 @@ def build_note(runs: dict[str, list[dict[str, Any]]], labels: dict[str, str]) ->
             rows.append(f"| {lab} | {f['score']:.3f} | {f['ended']} | {f['prompt_tokens']} | "
                         f"{(f['of_which_summary_calls'] / f['prompt_tokens'] if f['prompt_tokens'] else 0):.2f} | {f['model_calls']} | {f['compactions']} | "
                         f"{f['rollbacks']} | {f['reminders']} | {f['peak_context_share']:.2f} | {kept(f.get('kept_at_first_summary'))} | "
-                        f"{kept(f.get('kept_at_resummary'))} | {f.get('fell_back_to_baseline') or 0} | "
+                        f"{kept(f.get('kept_at_resummary'))} | {share(f.get('summary_share_after_compaction'))} | {f.get('fell_back_to_baseline') or 0} | "
                         f"{(f.get('program_compactions_forced') or 0) + (f.get('program_compactions_asked') or 0)} | "
                         f"{'yes' if f['broke_task_instructions'] else 'no'} |")
     parts = ["T<n> is a task, I<n> an instance of it (same task, another stream).", "", *rows, ""]
@@ -492,6 +494,9 @@ class CBEvolution:
             self.state["run_tokens"] += fig["resources"]["tokens"]
             if not fig["usable"]:
                 self._stop(why="void run" if fig["void"] else "a run was not graded from snapshots", combination=cid, run=fig["run"])
+            elif cid != "pi0" and self.fallback_share(results) > self.max_fallback_share:
+                self._stop(why=f"more than {self.max_fallback_share:.0%} of the function calls of this batch fell back to the baseline "
+                               f"({self.fallback_share(results):.0%})", combination=cid)
             elif cid != "pi0" and ref and fig["resources"]["tokens"] > self.usage_factor * (sum(ref) / len(ref)):
                 self._stop(why=f"a run used more than {self.usage_factor:g} times the mean of the baseline's runs of its task "
                                f"({fig['resources']['tokens']} against {sum(ref) / len(ref):.0f})", combination=cid, run=fig["run"])
@@ -504,6 +509,13 @@ class CBEvolution:
         if missing:
             return self._stop(why="runs missing after the batch", combination=cid, instances=len(missing))
         return True
+
+    max_fallback_share = 0.20           # user decision 2026-11-28: above this the evolution stops and reports
+
+    @staticmethod
+    def fallback_share(results: list[dict[str, Any]]) -> float:
+        calls = sum(sum(((r.get("policy") or {}).get("calls") or {}).values()) for r in results)
+        return sum((r.get("policy") or {}).get("fallbacks") or 0 for r in results) / calls if calls else 0.0
 
     def usable(self, cid: str, family: str = "") -> dict[str, list[dict[str, Any]]]:
         return {k: [r for r in rs if r["usable"]] for k, rs in self.state["combos"][cid]["runs"].items()

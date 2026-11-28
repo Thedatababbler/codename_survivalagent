@@ -678,7 +678,7 @@ g03 均值 ≥ 0.85，且不低于 π_0 均值减 ε：视为不退步。两个�
 **执行与防线**（代码：`src/survival/policy_ast.py`、`policy_child.py`、`cb_policy.py`）：
 
 1. 写入 skill 之前的语法树白名单：只有函数定义、赋值、条件、循环、推导式、比较与算术、下标与切片、列出的字符串/列表/字典方法，
-   以及 `len min max sum sorted range enumerate zip any all abs round int float str`；import、`open`、`exec`、`eval`、`compile`、
+   以及 `len min max sum sorted range enumerate zip any all abs round int float str list dict tuple set bool reversed isinstance`；import、`open`、`exec`、`eval`、`compile`、
    `getattr` 一类、任何双下划线名称、`global`/`nonlocal`、类、`try`、`with`、`format`、大于 100 的整数都拒绝。
 2. 文字规则：代码和文字里不得有任务名、任务术语、标记格式、操作标签；提醒文字按"不得让执行者违反任务说明"的规则检查；
    总结指示按原来 `## What to keep when compacting` 的规则检查（写入前查字面量，运行时再查每次 `summarize` 的指示）。
@@ -704,11 +704,16 @@ g03 均值 ≥ 0.85，且不低于 π_0 均值减 ε：视为不退步。两个�
 
 **冻结与行为变化（如实记录）。**
 
-- 回滚后的强制压缩、执行者自己调用的 `compact`：仍是程序自己的压缩（记忆文件新鲜时用记忆文件，否则用 π_0 的指示总结），不走候选函数；
-  保留的最近轮数由"窗口份额"改回 `keep_recent`（6 轮，仍放不下再试 2、1）。calib-2、e4、加跑的 518 次压缩里这两种一次都没出现过；每次出现都计数。
+- 回滚后的强制压缩、执行者自己调用的 `compact`：程序直接调用固定副本里的 π_0 `compact` 函数（`StreamAgent.compact`，用户决定 2026-11-28），
+  不走候选函数，也不再用记忆文件替换上下文。calib-2、e4、加跑的 518 次压缩里这两种一次都没出现过；每次出现都计数（`policy.forced_compactions`、`asked_compactions`）。
+- 每次压缩后程序测量"摘要占窗口的比例"，按运行给出次数、均值、最大值（`policy.summary_share`，进化者能读到），替代不再统计的 `summary_cap_cuts`。
 - `summarize` 现在带 `max_tokens`（π_0、g03 都用允许的最大值，窗口的 0.25）；固定代码原来不带这个参数。真实模型上是否有影响，要在 e5 开头的 π_0 运行里看 `summary_unfit`。
 - 进化者：读写的是三个函数（每代最多改 2 个），不合格退回 1 次；文档的散文部分（含进入系统提示的 `## Reading the readout`）不再可改。
 
-**正对照。** `scripts/positive_control_policy.py`（19 条：固定副本、对抗用例与正常用例、全部失败的运行等于 π_0 的运行、逐字一致、
+**e5 的设定（用户决定 2026-11-28）。** 父代只有 π_0 的函数，g03 不进入初始前沿；进化者的输入里没有 g03 的代码、此前各轮的提议记录和
+`verbatim_capped` 的描述（正对照检查）；选择任务仍是 K4-C24，评估方式、种子、接受标准与 e4 相同（`configs/cb_evolution_e5.json`）；
+一批运行里退回 π_0 的调用超过 20% 就停止。
+
+**正对照。** `scripts/positive_control_policy.py`（23 条：固定副本、对抗用例与正常用例、全部失败的运行等于 π_0 的运行、逐字一致、
 子进程系统调用记录）；`scripts/positive_control_cb.py` 现为 75 条（去掉了三种衔接方式的 4 条，其内容由逐字一致覆盖）。
 边界指纹：`scripts/cb_boundary_fingerprint.py`。

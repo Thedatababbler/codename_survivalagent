@@ -498,6 +498,8 @@ class Policy:
         self.calls = {n: 0 for n in FUNCTIONS}
         self.fallbacks: list[dict[str, Any]] = []
         self.summarize_calls = 0
+        self.program_compactions = 0
+        self.summary_shares: list[float] = []
         self.last_pair: dict[str, float | None] = {}
         self.last_compaction_call: int | None = None
         self.rollbacks_seen = 0
@@ -628,9 +630,11 @@ class Policy:
             return reply
         return tool
 
-    def compact(self, agent: Any, why: str) -> bool:
+    def compact(self, agent: Any, why: str, program: bool = False) -> bool:
         """The skill's ``compact`` on the executor's context; True when the context was replaced. What the function
-        spent on summaries is charged whether or not its result is used."""
+        spent on summaries is charged whether or not its result is used. ``program``: a compaction of the program's
+        own (forced after a roll-back, or asked by the executor with ``compact``): pi_0's compact from the fixed copy,
+        never the candidate's (user decision 2026-11-28)."""
         from survival import cb_run as RUN
 
         if self.summarizer is None:
@@ -641,12 +645,17 @@ class Policy:
         st = self.state(agent, ["compact"])
         new, spent = None, {"p": 0, "c": 0, "summaries": [], "counts": 0}
         try:
+            if program:
+                raise Failure("program")
             out = self._run("compact", {"messages": shown, "state": st}, self._tools(spent))
             new, reason = check_compact(agent.messages, shown, out, spent["summaries"], agent.window.window, agent.window.count)
             if reason:
                 raise Failure(reason.split(":")[0], reason)
         except Failure as f:
-            self._fallback("compact", agent, f.kind, f.text)
+            if program:
+                self.program_compactions += 1
+            else:
+                self._fallback("compact", agent, f.kind, f.text)
             if spent["p"] or spent["c"]:
                 agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
             spent = {"p": 0, "c": 0, "summaries": [], "counts": 0}
@@ -669,8 +678,11 @@ class Policy:
         self.last_pair = pair
         if self.kept is not None:
             self.kept.append(pair)
-        self.summarizer.write({"kind": "compaction", "replaced_messages": len(gone), "retention": pair,
-                               "summary_chars": len(summary), "summarize_calls": len(spent["summaries"])})
+        # how much of the window the summaries left in the context take (a diagnostic figure, user decision 2026-11-28)
+        share = round(agent.window.count([m for m in new[2:] if is_note(m)]) / agent.window.window, 4)
+        self.summary_shares.append(share)
+        self.summarizer.write({"kind": "compaction", "replaced_messages": len(gone), "retention": pair, "summary_share": share,
+                               "summary_chars": len(summary), "summarize_calls": len(spent["summaries"]), "program": bool(program)})
         agent.before_rewrite("compaction")
         agent.messages = new
         lead = 2
@@ -716,7 +728,9 @@ class Policy:
         for f in self.fallbacks:
             key = f"{f['fn']}: {f['reason']}"
             reasons[key] = reasons.get(key, 0) + 1
+        sh = self.summary_shares
         return {"calls": dict(self.calls), "fallbacks": len(self.fallbacks), "fallback_reasons": reasons,
+                "summary_share": {"n": len(sh), "mean": round(sum(sh) / len(sh), 4), "max": max(sh)} if sh else None,
                 "summarize_calls": self.summarize_calls, "process_starts": self.child.starts if self.child is not None else 0}
 
 

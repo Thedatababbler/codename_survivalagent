@@ -17,8 +17,8 @@ What differs from the repository executor, and why:
   before it is sent (``sent``), the context before every rewrite (``turn``), and the last context (``final``);
 - when to compact, what a compaction leaves and what the executor is told are the skill's functions (``decide``,
   ``compact``, ``remind``; ``survival.cb_policy``, 2026-11-28): the three calls in ``before_call``. A compaction forced
-  after a roll-back and one the executor asks for with ``compact`` are the program's own (the memory file when it is
-  fresh, else a summary by pi_0's instruction; the newest ``keep_recent`` turns stay, then 2, then 1);
+  after a roll-back and one the executor asks for with ``compact`` are the program's own: pi_0's compact function
+  from the fixed copy, never the candidate's, never the memory file;
 - tasks that forbid the disk (``memory_file=False``; user decision 2026-11-23): no memory file exists, a compaction
   is always a summary, and a file of that name written by the agent is an ordinary file for the compliance figure;
 - arms: ``pi0`` / ``evolved`` run the skill's functions before every call; ``none`` has no planner, no ``compact``
@@ -335,16 +335,10 @@ class StreamAgent(ManagedAgent):
         return t
 
     def compact(self, *, use_memory: bool, why: str, keep_recent: int | None = None) -> bool:
-        n = len(self.events)
-        done = super().compact(use_memory=use_memory and self.memory_file, why=why, keep_recent=keep_recent)
-        if done:
-            ev = self.events[n]
-            ev["ops"] = self.source.n_delivered
-            ev["kept_turns"] = sum(1 for m in self.messages[3:] if m.get("role") == "assistant")
-            ev["kept_tokens"] = self.window.count(self.messages[3:])
-            if ev.get("from_memory"):
-                self.tracker.fresh = self.tracker._fresh_before = False
-        return done
+        """A compaction of the program's own (forced after a roll-back, or asked by the executor with ``compact``):
+        pi_0's compact function from the fixed copy (user decision 2026-11-28); ``use_memory`` and ``keep_recent`` do
+        not apply to it."""
+        return self.policy is not None and self.policy.compact(self, why=why, program=True)
 
     def handle_management(self, verb: str, args: str) -> dict[str, Any] | None:
         if verb == "compact" and self.planner is None:

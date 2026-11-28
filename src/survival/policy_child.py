@@ -21,7 +21,7 @@ import json
 import sys
 
 SAFE_BUILTINS = ("len", "min", "max", "sum", "sorted", "range", "enumerate", "zip", "any", "all", "abs", "round",
-                 "int", "float", "str")
+                 "int", "float", "str", "list", "dict", "tuple", "set", "bool", "reversed", "isinstance")
 
 
 class ToolError(Exception):

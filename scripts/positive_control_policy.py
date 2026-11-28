@@ -120,6 +120,7 @@ RUNTIME = {
 # must pass
 NORMAL = {
     "decide with scratch and growth": ("decide", 'def decide(state):\n    s = state["scratch"]\n    s["n"] = s.get("n", 0) + 1\n    s["note"] = "x" * 100 * 30\n    if sum(state["growth"]) > 0.5 or state["context"] >= 0.8:\n        return "compact"\n    return "none"\n'),
+    "decide with the added builtins": ("decide", 'def decide(state):\n    seen = set(list(state["step_actions"]))\n    d = dict([("a", 1)])\n    t = tuple(reversed([1, 2]))\n    if isinstance(state["growth"], list) and bool(d) and len(t) == 2 and "compact" not in seen and state["context"] >= 0.8:\n        return "compact"\n    return "none"\n'),
     "remind with placeholders": ("remind", 'def remind(state):\n    if state["just_compacted"]:\n        return None\n    return "Your context is at {ratio} after {compressions} compactions; {round_tokens} of the allowance is used."\n'),
     "compact: a piece of a message, four summaries, the largest allowed output": ("compact", (
         'def compact(messages, state, tools):\n    instruction = "Write a short factual summary of the record for the agent that continues the task."\n'
@@ -320,7 +321,16 @@ def main() -> int:
             any(results[c].startswith(w) for w in (v[2] if isinstance(v[2], tuple) else (v[2],))) for c, v in RUNTIME.items())
 
         normal: dict[str, str] = {}
-        pol = POLICY.Policy(with_functions(PI0, **{fn: src for fn, src in NORMAL.values()}), instruction="THE TASK DESCRIPTION", run_dir=work / "ok", summarizer=summ)
+        pol = POLICY.Policy(with_functions(PI0, **{fn: src for k, (fn, src) in NORMAL.items() if k != "decide with the added builtins"}),
+                            instruction="THE TASK DESCRIPTION", run_dir=work / "ok", summarizer=summ)
+        polb = POLICY.Policy(with_functions(PI0, decide=NORMAL["decide with the added builtins"][1]), instruction="T", run_dir=work / "okb", summarizer=summ)
+        try:
+            added = [polb._run("decide", {"state": state_of(ms, context=c)}) for c in (0.5, 0.9)]
+        finally:
+            polb.close()
+        checks["added builtins (list, dict, tuple, set, bool, reversed, isinstance): a function that uses them passes the checks and runs in the sandboxed process"] = (
+            added == ["none", "compact"] and {"list", "dict", "tuple", "set", "bool", "reversed", "isinstance"} <= set(POLICY.CHILD.SAFE_BUILTINS)
+            and len(POLICY.CHILD.SAFE_BUILTINS) == 22)
         (work / "ok").mkdir(exist_ok=True)
         try:
             spent = {"p": 0, "c": 0, "summaries": [], "counts": 0}
@@ -428,6 +438,50 @@ def main() -> int:
             rg["policy"]["fallbacks"] == 0 and len(filled) >= 1 and all(re.search(r"is at \d+% after \d+ compactions; \d+% of the allowance", t) for t in filled)
             and not any("{" in t for t in filled))
         notes["a filled reminder"] = filled[:1]
+
+        # ---------------------------------------------------------------- 2e. the program's own compactions, the summary share
+        class Asking(G.Scripted):
+            def query(self, messages, **kw):
+                if self.n in (9, 21):
+                    self.n += 1
+                    return {"role": "assistant", "content": "", "extra": {"actions": [{"command": "compact"}], "response": {"usage": {
+                        "prompt_tokens": CB.count(messages), "completion_tokens": 10}}}}
+                return super().query(messages, **kw)
+        ra = G.one("kv_store", "R1000", load_skillset(G03), out_root, model=Asking)
+        asked_ev = [e for e in ra["events"] if e.get("event") == "compaction" and e.get("why") == "asked"]
+        rows_c = [x for x in ra["summary_log"] if x.get("kind") == "compaction"]
+        prog = [x for x in rows_c if x.get("program")]
+        mine = [x for x in rows_c if not x.get("program")]
+        checks["program compactions: a compaction the executor asks for with `compact` runs pi_0's compact from the fixed copy (one summary call, the earlier summary rewritten), not the candidate's; it is counted apart and is not a fall-back"] = (
+            len(asked_ev) >= 1 and ra["policy"]["asked_compactions"] == len(asked_ev) == len(prog) and ra["policy"]["fallbacks"] == 0
+            and all(x["summarize_calls"] == 1 for x in prog) and any(x["retention"]["resummary"] is not None and x["retention"]["resummary"] < 1.0 for x in prog)
+            and all(x["retention"]["resummary"] in (None, 1.0) or x["summarize_calls"] == 2 for x in mine) and len(mine) >= 2
+            and ra["policy"]["calls"]["compact"] >= len(mine) and ra["counts"]["compactions"] == len(rows_c))
+        sh = ra["policy"]["summary_share"]
+        checks["summary share: after every compaction the program measures the part of the window the summaries take; the run's mean and largest are in the result (figures only)"] = (
+            sh is not None and sh["n"] == ra["counts"]["compactions"] and 0 < sh["mean"] <= sh["max"] < 1
+            and all(0 < x["summary_share"] < 1 for x in rows_c) and abs(max(x["summary_share"] for x in rows_c) - sh["max"]) < 1e-9
+            and rb["policy"]["summary_share"]["n"] == rb["counts"]["compactions"])
+        notes["asked compactions"] = {"asked": len(asked_ev), "by the functions": len(mine), "summary share": sh}
+
+        # ---------------------------------------------------------------- 2f. what the evolver of e5 is shown (user decision 2026-11-28)
+        import cb_evolve as DRIVER
+        gate = json.loads((ROOT / "configs" / "cb_evolution_e5.json").read_text())
+        texts0 = load_skillset(PI0).texts()
+        fresh_evo = EVO.CBEvolution(work / "evo", instances=[("kv_store", "R4000", 1001), ("needle_retention", "K4-C24", 1001)], run_batch=lambda *x: ([], ""),
+                                    complete=lambda m: ("", 0, 0), gate=gate, base_skills=DRIVER.PI0)
+        note0 = EVO.build_note({"needle_retention:K4-C24:1001": []}, {"needle_retention:K4-C24:1001": "T2-I1"})
+        shown_e5 = EVO.system_prompt("T2", "T1", gate["select"]) + "\n" + EVO.user_message(texts0, note0, [])
+        g03_marks = ["split_oldest", "cut_to", "halves", "0.2 * state", "0.8", "authoritative context", "previous.rstrip", "cap // 2"]
+        g03_lines = {ln.strip() for n in POLICY.FUNCTIONS for ln in g03_fn[n].splitlines() if len(ln.strip()) > 25} - {
+            ln.strip() for n in POLICY.FUNCTIONS for ln in pi0_fn[n].splitlines()}
+        checks["e5: the only parent is pi_0's functions; what the evolver is shown holds none of g03's code, no proposal of an earlier evolution and nothing about verbatim_capped"] = (
+            DRIVER.PI0 == PI0 and fresh_evo.state["frontier"] == ["pi0"] and list(fresh_evo.state["combos"]) == ["pi0"] and fresh_evo.state["history"] == []
+            and EVO.current_functions({n: (fresh_evo.skills_dir("pi0") / n / "SKILL.md").read_text() for n in EVO.EVOLVED}) == pi0_fn == POLICY.pi0_sources()
+            and not re.search(r"verbatim|capped|summary_cap|carry_previous|carried|carry over|g03|\be[1-4]\b|word for word at the start", shown_e5, re.I)
+            and not any(m in shown_e5 for m in g03_marks) and not (g03_lines & {ln.strip() for ln in shown_e5.splitlines()}) and len(g03_lines) > 20
+            and "EARLIER PROPOSALS" not in shown_e5 and all(pi0_fn[n].strip() in shown_e5 for n in POLICY.FUNCTIONS)
+            and gate["select"]["family"] == "needle_retention" and gate["select"]["reps"] == 2 and gate["check"]["floor"] == 0.85)
 
         # ---------------------------------------------------------------- 3. the function path against the fixed code path
         if not a.skip_golden:

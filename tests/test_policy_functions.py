@@ -28,7 +28,7 @@ def test_whitelist_refuses():
 
 def test_builtin_table_is_the_listed_one():
     assert set(CHILD.SAFE_BUILTINS) == {"len", "min", "max", "sum", "sorted", "range", "enumerate", "zip", "any", "all", "abs",
-                                        "round", "int", "float", "str"}
+                                        "round", "int", "float", "str", "list", "dict", "tuple", "set", "bool", "reversed", "isinstance"}
     fn = CHILD.load({"decide": OK})["decide"]
     st = {"context": 0.9, "scratch": {}}
     assert fn(st) == "compact" and st["scratch"] == {"n": 1}

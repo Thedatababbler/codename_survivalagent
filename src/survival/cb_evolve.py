@@ -616,6 +616,31 @@ class CBEvolution:
             self.state["combos"][cid] = {"parent": parent, "generation": g, "runs": {}, "changed": list(prop["functions"]), "status": "new"}
             rec["combination"] = cid
             self._save()
+        return self._finish(rec)
+
+    def resume(self) -> dict[str, Any] | None:
+        """After a batch that stopped for a reason outside the experiment (the model service failed): take up the
+        evaluation of the last generation's combination where it stopped. The runs it already has are kept; only the
+        missing ones are made. None when there is nothing of that kind to take up (a void run, a usage stop and the
+        like are never resumed)."""
+        st, hist = self.state["stopped"], self.state["history"]
+        if not (st and hist and hist[-1].get("stopped") and str(st.get("why", "")).startswith("the batch of runs stopped: ")
+                and hist[-1].get("combination") and self.state["combos"][hist[-1]["combination"]]["status"] == "new"):
+            return None
+        rec = hist.pop()
+        for k in ("outcome", "stopped", "flagged_runs", "frontier_after"):
+            rec.pop(k, None)
+        rec.setdefault("resumed_after", []).append(st)
+        self.state["stopped"] = None
+        self.state["generation"] = rec["generation"] - 1
+        self._save()
+        return self._finish(rec)
+
+    def _finish(self, rec: dict[str, Any]) -> dict[str, Any]:
+        """Evaluate the record's combination (if it has one) and close the generation."""
+        g, parent, before, cid = rec["generation"], rec["parent"], rec["frontier_before"], rec.get("combination")
+        gdir = self.out / "generations" / f"g{g:02d}"
+        if cid:
             if not self.evaluate(cid, rec):
                 rec.update(outcome="stopped: " + self.state["stopped"]["why"], stopped=self.state["stopped"])
             rec["flagged_runs"] = [r["run"] for rs in self.state["combos"][cid]["runs"].values() for r in rs if r.get("flagged")]

@@ -7,7 +7,7 @@
 
 ``--gate``: the calibration's figures for the two-step evaluation (see ``CBEvolution``). ``--baseline-round``: a
 round under outputs/cb whose pi_0 runs on the evolution instances are taken as the baseline's (missing ones are
-run). A combination's runs are ``scripts/cb_run.py --parallel`` batches (round ``<out name>-<combination>``): first
+run); ``ROUND:family`` takes only that task's runs of the round. A combination's runs are ``scripts/cb_run.py --parallel`` batches (round ``<out name>-<combination>``): first
 the selection task, then -- only if it entered the frontier there -- the check task. Stops on a void run, on a run
 not graded from snapshots, on a run that used clearly more than pi_0's, after 5 proposals in a row that leave the
 frontier unchanged, or when runs and evolver together would pass ``--max-tokens`` (prompt + completion; no batch
@@ -56,11 +56,13 @@ def main() -> int:
     ap.add_argument("--instance", action="append", required=True, help="family:level:seed (repeatable): the evolution set")
     ap.add_argument("--gate", required=True)
     ap.add_argument("--min-cap", type=int, default=2_500_000)
-    ap.add_argument("--baseline-round", action="append", default=[])
+    ap.add_argument("--baseline-round", action="append", default=[], help="ROUND or ROUND:family (repeatable)")
     ap.add_argument("--tokens", type=int, required=True, help="cap of one run")
     ap.add_argument("--max-tokens", type=int, required=True, help="stop when the runs of this evolution used more")
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--max-generations", type=int, default=30)
+    ap.add_argument("--resume", action="store_true", help="first finish the evaluation of the last generation's combination, "
+                    "if its batch of runs stopped for an outside reason (the runs it has are kept)")
     a = ap.parse_args()
     load_env()
     require_sandbox("ContextBench evolution")
@@ -91,9 +93,16 @@ def main() -> int:
         why = stopped[-1][9:] if stopped else ("" if p.returncode == 0 else f"cb_run.py exit code {p.returncode}")
         return round_results(rid, since), why
 
-    baseline = [r for rid in a.baseline_round for r in round_results(rid)]
+    baseline = []
+    for spec in a.baseline_round:                      # ROUND or ROUND:family (only that task's runs of the round)
+        rid, _, fam = spec.partition(":")
+        baseline += [r for r in round_results(rid) if not fam or r["family"] == fam]
     evo = CBEvolution(out, instances=instances, run_batch=run_batch, complete=complete, gate=gate, base_skills=PI0,
                       baseline_runs=baseline)
+    if a.resume:
+        evo.should_stop = lambda: ""
+        rec = evo.resume()
+        print(json.dumps({"resumed": bool(rec), "generation": (rec or {}).get("generation")}))
     res = evo.run(a.max_generations, should_stop=lambda: (
         f"token cap of this evolution: {evo.used_tokens()} of {a.max_tokens} used, less than one run's reserve left"
         if a.max_tokens - evo.used_tokens() < a.min_cap else ""))

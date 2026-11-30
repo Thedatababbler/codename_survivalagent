@@ -791,7 +791,28 @@ def main() -> int:
             and "used its whole cap" in (res4["stopped"] or {}).get("why", "") and res4["generations"] == 1
             and (res5["stopped"] or {}).get("why") == "cap" and e5.state["run_tokens"] <= 6000)
 
-        # ---------------------------------------------------------------- repeats, and the scanner's rule on searches for the task's input
+        broke = {"n": 0}
+
+        def batch6(cid, sdir, todo):
+            if cid != "pi0" and not broke["n"]:
+                broke["n"] = 1
+                return [fake(f, lv, sd, 0.5, 1000, 1, 0, 0.5, arm="x") for f, lv, sd in todo[:1]], "a run ended without a result (exit code 1)"
+            return [fake(f, lv, sd, 0.5, 1000, 1, 0, 0.5, arm="x") for f, lv, sd in todo], ""
+        res6, e6 = stops("evo6", batch6)
+        cid6 = e6.state["history"][-1]["combination"]
+        had6 = sum(len(v) for v in e6.state["combos"][cid6]["runs"].values())
+        rec6 = e6.resume()
+        _, e3 = stops("evo3", lambda cid, sdir, todo: ([], ""))          # its saved state: stopped on usage
+        checks["evolution: a batch that stopped for an outside reason is taken up where it stopped (runs kept, only the missing ones made, "
+               "one record for the generation); a stop for usage is not resumed"] = (
+            "ended without a result" in (res6["stopped"] or {}).get("why", "") and had6 == 1 and rec6 is not None
+            and e6.state["stopped"] is None and e6.state["generation"] == 1 and len(e6.state["history"]) == 1
+            and "stopped" not in rec6 and rec6.get("resumed_after") and rec6["outcome"].startswith(("eliminated", "on the frontier"))
+            and all(len(v) >= 1 for v in e6.state["combos"][cid6]["runs"].values())
+            and sum(1 for v in e6.state["combos"][cid6]["runs"].values() for _ in v) == sum(
+                int(gate["select"].get("reps", 1)) for i in insts if i[0] == gate["select"]["family"])
+            and e3.resume() is None and bool(e3.state["stopped"]))
+
         import importlib.util as ilu
         spec = ilu.spec_from_file_location("cb_run_script", ROOT / "scripts" / "cb_run.py")
         script = ilu.module_from_spec(spec)

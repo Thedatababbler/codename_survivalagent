@@ -1,9 +1,9 @@
 {
- "_comment": "Evolution e5 (user decision 2026-11-28): the same two-step evaluation, instances and figures as e4 (calibration calib-2). What evolves: the three policy functions; the only parent is pi_0's functions.",
+ "_comment": "Evolution e5 (user decision 2026-11-28): the same two-step evaluation, instances and figures as e4 (calibration calib-2). What evolves: the three policy functions; the only parent is pi_0's functions. select.pi0 (user decision 2026-11-29): the mean of pi_0's functions rerun on the new code path (rounds e5-smoke and e5-base, 2 runs per seed); margin, none and eps unchanged.",
  "select": {
   "family": "needle_retention",
   "reps": 2,
-  "pi0": 0.375,
+  "pi0": 0.430556,
   "margin": 0.1,
   "none": 0.291667,
   "eps": 0.104

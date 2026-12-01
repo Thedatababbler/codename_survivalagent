@@ -232,6 +232,32 @@ def main() -> int:
         # ---------------------------------------------------------------- 1. the fixed copy
         checks["fixed pi_0 copy: the three files match their locked hashes and are word for word the functions of pi_0's documents"] = (
             POLICY.pi0_sources() == pi0_fn and all(len(h) == 64 for h in POLICY.PI0_SHA256.values()))
+        # the control group "manual instruction" (2026-11-30): pi_0 with another summary instruction and nothing else
+        import ast
+        import filecmp
+
+        import cb_build_manual_instruction as MAN
+        cmp = filecmp.dircmp(PI0, MAN.OUT)
+        man_fn = POLICY.functions_of(load_skillset(MAN.OUT))
+        s0, e0, t0 = MAN.instruction_span(pi0_fn["compact"])
+        s1, e1, t1 = MAN.instruction_span(man_fn["compact"])
+        doc0, doc1 = ((d / "memory-compaction" / "SKILL.md").read_text() for d in (PI0, MAN.OUT))
+        mask = lambda src: ast.dump(ast.parse(src)).replace(repr(t0), "T").replace(repr(t1), "T")  # noqa: E731
+        notes["manual instruction"] = {"differing files": cmp.diff_files, "instruction characters": [len(t0), len(t1)]}
+        checks["manual instruction: its documents differ from pi_0's in one place only, the text assigned to `instruction` in compact (every other file and every other character is the same; decide and remind are pi_0's; the code of compact is the fixed copy's); the text is the user's word for word and passes the checks of a function an evolver sends"] = (
+            not cmp.left_only and not cmp.right_only and not cmp.funny_files and cmp.diff_files == []
+            and [x.name for x in sorted(PI0.iterdir())] == [x.name for x in sorted(MAN.OUT.iterdir())]
+            and all(filecmp.cmp(f, MAN.OUT / f.relative_to(PI0), shallow=False) for f in PI0.rglob("*")
+                    if f.is_file() and f.relative_to(PI0).parts[0] != "memory-compaction")
+            and sorted(x.name for x in (MAN.OUT / "memory-compaction").iterdir()) == ["SKILL.md"]
+            and pi0_fn["compact"] == POLICY.pi0_sources()["compact"]
+            and pi0_fn["compact"][:s0] == man_fn["compact"][:s1] and pi0_fn["compact"][e0:] == man_fn["compact"][e1:]
+            and doc0.replace(pi0_fn["compact"][s0:e0], "@") == doc1.replace(man_fn["compact"][s1:e1], "@")
+            and doc0.count(pi0_fn["compact"][s0:e0]) == 1 and doc1.count(man_fn["compact"][s1:e1]) == 1
+            and mask(pi0_fn["compact"]) == mask(man_fn["compact"]) and t1 == MAN.INSTRUCTION and t0 != t1
+            and man_fn["decide"] == pi0_fn["decide"] and man_fn["remind"] == pi0_fn["remind"]
+            and man_fn["compact"] == MAN.manual_compact()
+            and POLICY.function_problems("compact", man_fn["compact"], EVO.FORBIDDEN) == [])
         real_dir = POLICY.PI0_DIR
         tampered = work / "fixed"
         shutil.copytree(real_dir, tampered)

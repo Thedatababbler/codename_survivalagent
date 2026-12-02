@@ -1,5 +1,8 @@
-"""One session of the local stack: an executor answers a chain of questions under one hard token budget
-(docs/survival_local_handoff.md 2.3, 2.4, 2.4b; decisions 4, 5, 12 of 2026-12-02).
+"""One session of the local stack: an executor answers a chain of questions under one hard budget
+(docs/survival_local_handoff.md 2.3, 2.4, 2.4b; decisions 4, 5, 12 of 2026-12-02; section 7: cost).
+
+Budgets are in cost (``survival.cost``: tokens x the model's prices; with every price 1 a cost is a token count).
+Every level -- sub-agent, session, safety cap, batch -- is a hard limit checked before a call is made.
 
 A single question is a chain of one. The program, never a function, enforces:
 
@@ -10,7 +13,11 @@ A single question is a chain of one. The program, never a function, enforces:
   have no final answer are recorded as not answered;
 - the switches of a control group: ``allow_fold`` / ``allow_handoff`` / ``max_folds`` / ``max_handoffs``. An action
   ``decide`` chooses that is not allowed is written down as a diagnostic and nothing is managed in that step;
-- ``give_up`` (chain mode only): the open question is closed as not answered and the next one arrives.
+- ``give_up`` (chain mode only): the open question is closed as not answered and the next one arrives;
+- a sub-agent (section 7.2): no fold, no memory, no agent of its own, the fixed ``observe``; its own window, step
+  and cost limits (``tools.spawn``'s arguments, never above the configured maxima and what is left). Near any of
+  them the program asks it for its conclusion at once (one call, reserved for); when none comes the handoff has
+  failed: a fixed note is returned and what was spent stays spent.
 
 State is saved after every step (``state.json``); the ledger (``ledger.jsonl``) is the truth of what was spent. A
 session that stopped on an upstream error, or was killed, is taken up from its last saved step: the budget is
@@ -29,8 +36,9 @@ from typing import Any
 
 import yaml
 
+from survival import cost as COST
 from survival.lh import policy as POL
-from survival.lh.backends import Client, Ledger, OutOfBudget, UpstreamError
+from survival.lh.backends import BackendError, Client, Ledger, OutOfBudget, UpstreamError
 from survival.lh.budget import Budget
 from survival.lh.toolenv import ToolEnv
 
@@ -40,6 +48,13 @@ ANSWER = re.compile(r"^[ \t]*FINAL ANSWER[ \t]*:[ \t]*(.*)\Z", re.S | re.M)
 COMMAND = re.compile(r"^[ \t`]*(search|open)[ \t]+([^\n`]+?)[ \t`]*$", re.M)
 FENCE = re.compile(r"```(?:bash|sh)?[ \t]*\n(.*?)\n```", re.S)
 OUTPUT_HEAD = "[output]"
+WRAP = ("[limit] You are at your {limit} limit and cannot go on. Reply now with your conclusion and nothing else, in the "
+        "form `FINAL ANSWER: <what you established, with the identifiers of your sources; say plainly what you could "
+        "not establish>`.")
+FAIL_NOTE = POL.CBP.LH_FAILED
+SLACK = 64                               # tokens of framing around a step that the estimates do not itemise
+FIRST_OUTPUT = 256                       # the output assumed for a step before any reply was seen
+READOUT = re.compile(r"^\[resources: budget (\d+)% used \| context (\d+)% \| next step ~([0-9.]+)(?: \| [^\]]*)?\]$", re.M)
 HINT = ("Your reply had no action. End your reply with exactly one of: `search <words>`, `open <docid> [part]`, "
         "`FINAL ANSWER: <answer>`.")
 
@@ -56,25 +71,39 @@ class Arm:
     allow_handoff: bool = False
     max_folds: int = 0
     max_handoffs: int = 0
+    prior: str = ""                      # a file of advice written by a person, added to the system prompt ("人工先验")
 
     @classmethod
     def load(cls, path: Path | str) -> "Arm":
         d = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-        a = cls(**{k: d[k] for k in ("name", "policy", "allow_fold", "allow_handoff", "max_folds", "max_handoffs")})
+        a = cls(**{k: d[k] for k in ("name", "policy", "allow_fold", "allow_handoff", "max_folds", "max_handoffs")}, prior=str(d.get("prior") or ""))
         if not a.policy and (a.allow_fold or a.allow_handoff):
             raise ValueError(f"{path}: a group that folds or hands off needs a policy")
         return a
+
+    def prior_text(self) -> str:
+        """The person's advice of this group ('' when the group has none). The text is the user's: an empty file
+        means it was not given yet, and the group does not run."""
+        if not self.prior:
+            return ""
+        f = ROOT / self.prior
+        text = "\n".join(ln for ln in f.read_text(encoding="utf-8").splitlines() if not ln.startswith("<!--")).strip() if f.is_file() else ""
+        if not text:
+            raise ValueError(f"{f}: the advice of the group {self.name} has not been written yet (it is the user's to give)")
+        return text
 
 
 @dataclass
 class Limits:
     window: int
-    session_token_budget: int
-    safety_token_cap: int
+    session_budget: float                # cost, in the unit of the price list (tokens when every price is 1)
+    safety_cap: float
     max_steps_per_question: int = 60
     max_format_errors: int = 5
-    sub_max_steps: int = 20
-    sub_token_share: float = 0.5
+    sub_max_steps: int = 20              # the most steps tools.spawn may give
+    sub_budget_share: float = 0.5        # the most of what is left that one sub-agent may be given
+    sub_max_window: int = 0              # the largest window of a sub-agent (0: the executor's)
+    sub_max_budget: float = 0.0          # the largest cost of one sub-agent (0: only the share above)
     result_max_tokens: int = 1200
     observe_max_tokens: int = 3000
     min_output_tokens: int = 64
@@ -87,10 +116,11 @@ class Limits:
     def load(cls, n_questions: int, path: Path | str | None = None, **over: Any) -> "Limits":
         d = yaml.safe_load(Path(path or ROOT / "configs" / "lh_run.yaml").read_text(encoding="utf-8"))
         r, s = {**d["run"], **{k: v for k, v in over.items() if k in d["run"]}}, {**d["search"], **{k: v for k, v in over.items() if k in d["search"]}}
-        budget = int(r["session_token_budget"]) or int(r["task_token_budget"]) * n_questions
-        return cls(window=int(r["window"]), session_token_budget=budget, safety_token_cap=int(r["safety_token_cap"]),
+        budget = float(r["session_budget"]) or float(r["task_budget"]) * n_questions
+        return cls(window=int(r["window"]), session_budget=budget, safety_cap=float(r["safety_cap"]),
                    max_steps_per_question=int(r["max_steps_per_question"]), max_format_errors=int(r["max_format_errors"]),
-                   sub_max_steps=int(r["sub_max_steps"]), sub_token_share=float(r["sub_token_share"]),
+                   sub_max_steps=int(r["sub_max_steps"]), sub_budget_share=float(r["sub_budget_share"]),
+                   sub_max_window=int(r["sub_max_window"]), sub_max_budget=float(r["sub_max_budget"]),
                    result_max_tokens=int(r["result_max_tokens"]), observe_max_tokens=int(r["observe_max_tokens"]),
                    min_output_tokens=int(r["min_output_tokens"]), k=int(s["k"]), snippet_chars=int(s["snippet_chars"]),
                    part_chars=int(s["part_chars"]), shell=bool(s["shell"]))
@@ -120,22 +150,42 @@ class Agent:
 
     role = "executor"
 
-    def __init__(self, *, client: Client, budget: Budget, env: ToolEnv, lim: Limits, messages: list[dict[str, Any]]):
+    def __init__(self, *, client: Client, budget: Budget, env: ToolEnv, lim: Limits, messages: list[dict[str, Any]],
+                 window: int | None = None, role: str | None = None):
         self.client, self.budget, self.env, self.lim, self.messages = client, budget, env, lim, messages
+        if role:
+            self.role = role
+        self.window = int(window or lim.window)
         self.counter = client.counter(self.role)
         self.truncations = self.dropped = 0
         self.steps = 0
+        self.out_tokens = self.out_calls = 0
         self.events: list[dict[str, Any]] = []
 
     def count(self, messages: list[dict[str, Any]] | None = None) -> int:
         return self.counter.messages(self.messages if messages is None else messages)
 
     def share(self) -> float:
-        return round(self.count() / self.lim.window, 4)
+        return round(self.count() / self.window, 4)
 
     def room(self) -> int:
         """Output tokens the window still has room for after the context."""
-        return self.lim.window - self.count()
+        return self.window - self.count()
+
+    def usual_output(self) -> int:
+        """The output a step is expected to have: the mean of this agent's replies so far."""
+        return round(self.out_tokens / self.out_calls) if self.out_calls else min(FIRST_OUTPUT, self.client.role(self.role).max_output_tokens)
+
+    def step_cost(self, extra_input: int = 0) -> int:
+        """About what the next step costs (scaled units): the context as it is now as input, the usual output. The
+        figure of the functions' state and of the readout; they cannot change it. How close it is: the input part is
+        off by what enters the context between this estimate and the call (the readout line itself, at most
+        ``SLACK`` tokens, when nothing is managed in between); the output part by how far the next reply is from
+        the mean of the replies so far."""
+        return self.client.step_cost(self.role, self.count() + extra_input, self.usual_output())
+
+    def readout(self) -> str:
+        return ""
 
     def truncate(self) -> None:
         """Drop the oldest turns (never the first two messages, never the newest); when even that is not enough the
@@ -160,8 +210,10 @@ class Agent:
 
     def ask(self, meta: dict[str, Any]) -> str:
         r = self.client.role(self.role)
-        text, _, _ = self.client.call(self.role, self.messages, self.budget, max_output=min(r.max_output_tokens, self.room()),
-                                      min_output=self.lim.min_output_tokens, meta=meta)
+        text, _, n_out = self.client.call(self.role, self.messages, self.budget, max_output=min(r.max_output_tokens, self.room()),
+                                          min_output=self.lim.min_output_tokens, meta=meta)
+        self.out_tokens += n_out
+        self.out_calls += 1
         self.messages.append({"role": "assistant", "content": text})
         return text
 
@@ -174,46 +226,87 @@ class Agent:
         if self.counter.text(text) > self.lim.observe_max_tokens:
             text = self.counter.cut(text, self.lim.observe_max_tokens) + "\n" + POL.OMIT
         self.messages.append({"role": "user", "content": f"{OUTPUT_HEAD}\n{text}"})
+        line = self.readout()                 # the program's figures, after the output: no function touches them
+        if line:
+            self.messages[-1] = {"role": "user", "content": f"{OUTPUT_HEAD}\n{text}\n{line}"}
 
 
 class SubAgent(Agent):
-    """One level only: it has no policy, no ``decide``, and nothing through which it could start another agent."""
+    """One level only: no policy, no ``decide``, no fold, no memory, the fixed ``observe``, and nothing through which
+    it could start another agent. Its window, steps and cost are its own (``tools.spawn``). Before every step the
+    program checks whether one more step and the closing call after it still fit each limit; when one does not, the
+    closing call is made at once (``WRAP``). A sub-agent that ends without a conclusion has failed."""
 
     role = "subagent"
     depth = 1
 
-    def __init__(self, *, max_steps: int, fold: Any = None, **kw: Any):
+    def __init__(self, *, max_steps: int, **kw: Any):
         super().__init__(**kw)
-        self.max_steps, self._fold = int(max_steps), fold
-        self.end = ""
+        self.max_steps = int(max_steps)
+        self.end = ""                        # answered | steps | window | budget | format
+        self.limit = ""                      # the limit that forced the closing call ('' when none did)
         self.returned = False
 
-    def fit(self) -> bool:
-        if self.room() < self.lim.min_output_tokens and self._fold is not None:
-            self._fold(self)                      # the parent's program fold, counted on the session's fold pool
-        return super().fit()
+    def readout(self) -> str:
+        pct = lambda x: f"{int(round(100 * min(1.0, x)))}%"  # noqa: E731
+        return f"[resources: budget {pct(self.budget.share_used())} used | context {pct(self.count() / self.window)} | steps {self.steps}/{self.max_steps}]"
 
-    def run(self, meta: dict[str, Any]) -> str:
+    def _wrap_tokens(self) -> int:
+        return self.counter.messages([{"role": "user", "content": WRAP.format(limit="context window")}]) + self.lim.result_max_tokens
+
+    def near(self) -> str:
+        """The limit that one more ordinary step would put out of reach of the closing call ('' when none)."""
+        if self.steps >= self.max_steps - 1:
+            return "steps"
+        r = self.client.role(self.role)
+        grow = r.max_output_tokens + self.lim.observe_max_tokens + SLACK        # the most a step adds to the context
+        if self.room() < grow + self._wrap_tokens():
+            return "window"
+        left = self.budget.left()
+        n = self.count()
+        if left is not None and left < (self.client.step_cost(self.role, n, r.max_output_tokens)
+                                        + self.client.step_cost(self.role, n + grow + self._wrap_tokens(), self.lim.result_max_tokens)):
+            return "budget"
+        return ""
+
+    def _close(self, limit: str, meta: dict[str, Any]) -> str | None:
+        """The closing call. None: no conclusion came."""
+        self.limit = self.end = limit
+        self.messages.append({"role": "user", "content": WRAP.format(limit={"steps": "step", "window": "context window", "budget": "budget"}[limit])})
+        if self.room() < self.lim.min_output_tokens:
+            return None
+        try:
+            reply, _, _ = self.client.call(self.role, self.messages, self.budget, max_output=min(self.lim.result_max_tokens, self.room()),
+                                           min_output=self.lim.min_output_tokens, meta={**meta, "sub_step": self.steps, "closing": limit})
+        except OutOfBudget:
+            return None
+        self.steps += 1
+        self.messages.append({"role": "assistant", "content": reply})
+        action = parse_action(reply, self.lim.shell)
+        if action is None or action[0] != "answer" or not action[1].strip():
+            return None
+        self.returned = True
+        return action[1]
+
+    def run(self, meta: dict[str, Any]) -> str | None:
+        """The conclusion, or None when the handoff failed (``end`` says where it stopped)."""
         errors = 0
         while True:
-            if self.steps >= self.max_steps:
-                self.end = "steps"
-                break
-            if not self.fit():
-                self.end = "context"
-                break
+            limit = self.near()
+            if limit:
+                return self._close(limit, meta)
             try:
                 reply = self.ask({**meta, "sub_step": self.steps})
             except OutOfBudget:
-                self.end = "budget"
-                break
+                self.end = self.limit = "budget"
+                return None
             self.steps += 1
             action = parse_action(reply, self.lim.shell)
             if action is None:
                 errors += 1
                 if errors >= self.lim.max_format_errors:
                     self.end = "format"
-                    break
+                    return None
                 self.messages.append({"role": "user", "content": HINT})
                 continue
             errors = 0
@@ -221,7 +314,6 @@ class SubAgent(Agent):
                 self.end, self.returned = "answered", True
                 return action[1]
             self.act(action[1])
-        return f"(the sub-agent did not report: it stopped at its {self.end} limit)"
 
 
 class Session(Agent):
@@ -236,13 +328,16 @@ class Session(Agent):
         self.out = Path(out)
         self.out.mkdir(parents=True, exist_ok=True)
         self.arm, self.questions = arm, list(questions)
-        self.safety = Budget("safety", lim.safety_token_cap, batch)
-        session = Budget("session", lim.session_token_budget, self.safety)
+        self.safety = Budget("safety", COST.units(lim.safety_cap, "safety_cap"), batch)
+        session = Budget("session", COST.units(lim.session_budget, "session_budget"), self.safety)
         self.index = Path(index)
         env = ToolEnv(work=self.out / "executor", role="executor", index=self.index, capture=self.out / "commands-executor.jsonl",
                       k=lim.k, snippet_chars=lim.snippet_chars, part_chars=lim.part_chars, shell=lim.shell)
         super().__init__(client=client, budget=session, env=env, lim=lim, messages=[])
         self.system = (PROMPTS / "system.md").read_text(encoding="utf-8").strip()
+        prior = arm.prior_text()
+        if prior:
+            self.system += "\n\n## Advice on managing your resources\n\n" + prior
         self.system_sub = (PROMPTS / "system_sub.md").read_text(encoding="utf-8").strip()
         self.task = (PROMPTS / "task.md").read_text(encoding="utf-8").strip().format(total=len(self.questions))
         self.policy: POL.Policy | None = None
@@ -252,13 +347,16 @@ class Session(Agent):
                                      sandboxed=sandboxed_policy, open_builtins=open_builtins)
         self.qi = 0
         self.q_steps = self.q_errors = self.q_handoffs = 0
-        self.q_start_used = 0
-        self.folds = self.handoffs = 0
+        self.q_start_used = self.q_start_tokens = 0
+        self.folds = self.handoffs = self.handoffs_failed = self.reminders = 0
+        self.observed = [0, 0]               # tokens of tool output before and after ``observe``
         self.records: list[dict[str, Any]] = []
         self.subs: list[dict[str, Any]] = []
         self.diagnostics: list[dict[str, Any]] = []
         self.end = ""
-        self.lost_tokens = 0
+        self.lost_cost = 0
+        for name in ("executor", *(("summary", "subagent") if self.policy is not None else ())):
+            client.role(name)                 # every model of this session has a price before the first call
         self._upstream: UpstreamError | None = None
         self._broke = False
         self.state_path = self.out / "state.json"
@@ -279,35 +377,63 @@ class Session(Agent):
             self.messages.append({"role": "user", "content": f"[Question {self.qi + 1}/{len(self.questions)}] The previous "
                                   f"question is closed. The open question is now:\n{self.questions[self.qi]['text']}"})
         self.q_steps = self.q_errors = self.q_handoffs = 0
-        self.q_start_used = self.budget.used
+        self.q_start_used, self.q_start_tokens = self.budget.used, self.client.tokens_used
+
+    def _record(self, status: str, reason: str, answer: str) -> dict[str, Any]:
+        q = self.questions[self.qi]
+        return {"position": self.qi + 1, "id": q["id"], "status": status, "reason": reason, "answer": answer,
+                "cost": COST.shown(self.budget.used - self.q_start_used), "cumulative_cost": COST.shown(self.budget.used),
+                "tokens": self.client.tokens_used - self.q_start_tokens, "cumulative_tokens": self.client.tokens_used,
+                "cumulative_share": round(self.budget.share_used(), 4), "folds": self.folds,
+                "handoffs": self.handoffs, "context_share": self.share() if self.messages else 0.0, "steps": self.q_steps}
 
     def _close(self, status: str, reason: str = "", answer: str = "") -> None:
-        q = self.questions[self.qi]
-        self.records.append({"position": self.qi + 1, "id": q["id"], "status": status, "reason": reason, "answer": answer,
-                             "tokens": self.budget.used - self.q_start_used, "cumulative_tokens": self.budget.used,
-                             "cumulative_share": round(self.budget.share_used(), 4), "folds": self.folds,
-                             "handoffs": self.handoffs, "context_share": self.share() if self.messages else 0.0,
-                             "steps": self.q_steps})
+        self.records.append(self._record(status, reason, answer))
         self.qi += 1
         if self.qi < len(self.questions):
             self._deliver()
 
     # ------------------------------------------------------------------ what the functions see
+    def models(self) -> dict[str, Any]:
+        c = self.client
+        names = {"executor": c.role("executor").model}
+        if self.policy is not None:
+            names.update({"summary": c.role("summary").model, "subagent": c.role("subagent").model})
+        subs = {k: c.role(f"subagent:{k}").model for k in sorted(c.sub_models)} if self.arm.allow_handoff else {}
+        return {**names, "subagent_models": subs}
+
     def state(self, done: list[str]) -> dict[str, Any]:
-        """Figures and flags only; nothing of a question's content."""
+        """Figures and flags only; nothing of a question's content. Costs are in the unit of the price list."""
         used, w = self.count(), self.lim.window
         left = self.budget.left()
         share = lambda a, b: round(min(1.0, a / b), 4) if b else 1.0  # noqa: E731
+        ms = self.models()
+        priced = sorted({v for k, v in ms.items() if k != "subagent_models"} | set(ms["subagent_models"].values()))
         return {"context": round(used / w, 4), "window": w, "free_tokens": max(0, w - used),
                 "summary_max_tokens": int(POL.SUMMARY_SHARE * w), "step_actions": list(done), "scratch": {},
                 "compactions": self.folds, "handoffs": self.handoffs, "handoffs_this_question": self.q_handoffs,
+                "handoffs_failed": self.handoffs_failed,
                 "allow_fold": self.arm.allow_fold, "allow_handoff": self.arm.allow_handoff,
                 "folds_left": max(0, self.arm.max_folds - self.folds) if self.arm.allow_fold else 0,
                 "handoffs_left": max(0, self.arm.max_handoffs - self.handoffs) if self.arm.allow_handoff else 0,
                 "folds_used_share": share(self.folds, self.arm.max_folds), "handoffs_used_share": share(self.handoffs, self.arm.max_handoffs),
-                "budget_used_share": round(self.budget.share_used(), 4), "budget_left_tokens": int(left) if left is not None else 0,
+                "budget_used_share": round(self.budget.share_used(), 4),
+                "cost_used": COST.shown(self.budget.used), "cost_left": COST.shown(int(left)) if left is not None else None,
+                "step_cost": COST.shown(self.step_cost()),
+                "prices": self.client.prices.public(priced), "models": ms,
                 "questions_done": self.qi, "questions_total": len(self.questions), "question_steps": self.q_steps,
-                "sub_max_steps": self.lim.sub_max_steps, "just_compacted": False}
+                "sub_max_steps": self.lim.sub_max_steps, "sub_max_window": self.lim.sub_max_window or w,
+                "sub_max_budget": self.lim.sub_max_budget or None, "just_compacted": False}
+
+    def readout(self) -> str:
+        """The executor's figures, written by the program after every tool output."""
+        pct = lambda x: f"{int(round(100 * min(1.0, x)))}%"  # noqa: E731
+        probe = "[resources: budget 100% used | context 100% | next step ~0000000000 | folds 000/000 | handoffs 000/000]"
+        est = COST.shown(self.step_cost(extra_input=self.counter.text(probe)))
+        est = int(round(est)) if est >= 100 else round(est, 2)
+        return (f"[resources: budget {pct(self.budget.share_used())} used | context {pct(self.count() / self.lim.window)} | "
+                f"next step ~{est} | folds {self.folds}/{self.arm.max_folds if self.arm.allow_fold else 0} | "
+                f"handoffs {self.handoffs}/{self.arm.max_handoffs if self.arm.allow_handoff else 0}]")
 
     # ------------------------------------------------------------------ the tools of the functions
     def _summarize(self, system: str, user: str, max_tokens: int) -> str:
@@ -323,49 +449,63 @@ class Session(Agent):
             raise POL.Failure("upstream", "the summary call failed") from None
         return text
 
-    def _spawn(self, brief: str, carry: str, token_budget: int, max_steps: int) -> str:
+    def _spawn(self, brief: str, carry: str, budget: float, max_steps: int, window: int = 0, model: str = "") -> str:
+        """``tools.spawn``: one sub-agent. Its limits are the arguments, never above the configured maxima and what
+        is left. One line per sub-agent goes to the ledger and to ``subs``."""
         if self.depth != 0:
             raise POL.Failure("tool", "spawn: a sub-agent cannot start another agent")
+        role = f"subagent:{model}" if model else "subagent"
+        try:
+            r = self.client.role(role)
+        except (BackendError, COST.PriceError) as e:
+            raise POL.Failure("tool", f"spawn: {str(e)[:120]}") from None
+        top_w = self.lim.sub_max_window or self.lim.window
+        win = min(int(window) or top_w, top_w)
         left = self.budget.left() or 0
-        limit = min(int(token_budget), int(self.lim.sub_token_share * left))
+        try:
+            asked = COST.units(round(float(budget), 4), "spawn: budget")
+        except COST.PriceError as e:
+            raise POL.Failure("tool", str(e)[:120]) from None
+        limit = min(asked, int(self.lim.sub_budget_share * left))
+        if self.lim.sub_max_budget:
+            limit = min(limit, COST.units(self.lim.sub_max_budget, "sub_max_budget"))
         n = len(self.subs) + 1
         task = brief if not carry.strip() else f"{brief}\n\n[Carried over from the sender's context]\n{carry}"
         first = [{"role": "system", "content": self.system_sub}, {"role": "user", "content": task}]
-        need = self.client.counter("subagent").messages(first) + self.lim.min_output_tokens
-        if limit < need:
-            raise POL.Failure("budget", "spawn: the budget given does not hold the brief and a reply")
+        cnt = self.client.counter(role)
+        n_first = cnt.messages(first)
+        if limit < self.client.step_cost(role, n_first, self.lim.min_output_tokens) or win < n_first + self.lim.min_output_tokens:
+            raise POL.Failure("budget", "spawn: the budget or the window given does not hold the brief and a reply")
         sub_budget = Budget(f"subagent:{n}", limit, self.budget)
         env = ToolEnv(work=self.out / f"subagent-{n:02d}", role=f"subagent-{n:02d}", index=self.index,
                       capture=self.out / f"commands-subagent-{n:02d}.jsonl", k=self.lim.k, snippet_chars=self.lim.snippet_chars,
                       part_chars=self.lim.part_chars, shell=self.lim.shell)
-        sub = SubAgent(client=self.client, budget=sub_budget, env=env, lim=self.lim, messages=first,
-                       max_steps=min(int(max_steps), self.lim.sub_max_steps), fold=self._sub_fold if self.policy else None)
-        rec = {"n": n, "question": self.qi + 1, "step": self.steps, "token_budget": limit, "max_steps": sub.max_steps}
+        sub = SubAgent(client=self.client, budget=sub_budget, env=env, lim=self.lim, messages=first, window=win, role=role,
+                       max_steps=min(int(max_steps), self.lim.sub_max_steps))
+        rec = {"n": n, "question": self.qi + 1, "step": self.steps, "model": r.model, "budget": COST.shown(limit), "window": win,
+               "max_steps": sub.max_steps, "brief_tokens": cnt.text(task)}
+        tok0 = self.client.tokens_used
+        upstream: UpstreamError | None = None
+        result: str | None = None
         try:
             result = sub.run({"question": self.qi + 1, "step": self.steps, "subagent": n})
         except UpstreamError as e:
-            self._upstream = e
-            self.subs.append({**rec, "tokens": sub_budget.used, "steps": sub.steps, "returned": False, "end": "upstream"})
-            raise POL.Failure("upstream", "a call of the sub-agent failed") from None
+            upstream, sub.end = e, "upstream"
         finally:
             env.close()
-        self.subs.append({**rec, "tokens": sub_budget.used, "steps": sub.steps, "returned": sub.returned, "end": sub.end,
-                          "truncations": sub.truncations})
-        return POL.RESULT_MARK + "\n" + self.counter.cut(result, self.lim.result_max_tokens)
-
-    def _sub_fold(self, sub: SubAgent) -> None:
-        """A sub-agent's context is full: the program's fold on it, when this group may fold and folds are left."""
-        if not (self.arm.allow_fold and self.folds < self.arm.max_folds):
-            return
-        try:
-            new, _ = self.policy.rewrite("compact", sub.messages, self.state(["compact"]), self.steps, task=str(sub.messages[1]["content"]),
-                                         summarize=self._summarize, program=True)
-        except POL.Failure:
-            return
-        if new is not None:
-            sub.messages = new
-            self.folds += 1
-            self.events.append({"event": "fold", "step": self.steps, "why": "sub-agent window", "by": "program"})
+        text = FAIL_NOTE if result is None else self.counter.cut(result, self.lim.result_max_tokens)
+        rec.update({"cost": COST.shown(sub_budget.used), "tokens": self.client.tokens_used - tok0, "steps": sub.steps,
+                    "returned": sub.returned, "end": sub.end, "limit": sub.limit, "result_tokens": self.counter.text(text) if result is not None else 0,
+                    "truncations": sub.truncations})
+        self.subs.append(rec)
+        self.client.ledger.write({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": "subagent", "role": "subagent", **rec})
+        if upstream is not None:
+            self._upstream = upstream
+            raise POL.Failure("upstream", "a call of the sub-agent failed") from None
+        if result is None:
+            self.handoffs_failed += 1
+            self.events.append({"event": "subagent_failed", "step": self.steps, "subagent": n, "end": sub.end})
+        return POL.RESULT_MARK + "\n" + text
 
     # ------------------------------------------------------------------ fold, handoff
     def _rewrite(self, fn: str, program: bool = False) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
@@ -427,6 +567,9 @@ class Session(Agent):
                 else:
                     self.diagnostics.append({"step": self.steps, "action": a, "why": "give_up is for a chain of questions"})
                 return
+            if a == "remind":
+                self._remind(False)
+                continue
             why = ""
             if a == "compact":
                 why = "" if self.arm.allow_fold else "folding is not allowed"
@@ -437,7 +580,21 @@ class Session(Agent):
             if why:
                 self.diagnostics.append({"step": self.steps, "action": a, "why": why})
                 return                                   # 2.4: nothing is managed in this step
-            self.fold("decide") if a == "compact" else self.handoff()
+            if a == "compact":
+                if self.fold("decide"):
+                    self._remind(True)
+            else:
+                self.handoff()
+
+    def _remind(self, just_compacted: bool) -> None:
+        """``remind``'s text to the executor (after "remind", and once after a fold the function chose)."""
+        pct = lambda x: f"{int(round(100 * min(1.0, x)))}%"  # noqa: E731
+        fill = {"ratio": pct(self.count() / self.lim.window), "compressions": str(self.folds), "round_tokens": pct(self.budget.share_used())}
+        text = self.policy.remind({**self.state(["compact" if just_compacted else "remind"]), "just_compacted": just_compacted}, self.steps, fill)
+        if text:
+            self.messages.append({"role": "user", "content": "[planner] " + text})
+            self.reminders += 1
+            self.events.append({"event": "remind", "step": self.steps, "after_fold": just_compacted})
 
     def fit(self) -> bool:
         while self.room() < self.lim.min_output_tokens and self.policy is not None and self.arm.allow_fold and self.folds < self.arm.max_folds:
@@ -446,7 +603,10 @@ class Session(Agent):
         return super().fit()
 
     def observe(self, output: str) -> str:
-        return output if self.policy is None else self.policy.observe(output, self.state([]), self.steps)
+        text = output if self.policy is None else self.policy.observe(output, self.state([]), self.steps)
+        self.observed[0] += self.counter.text(output)
+        self.observed[1] += self.counter.text(text)
+        return text
 
     # ------------------------------------------------------------------ the loop
     def step(self) -> None:
@@ -499,13 +659,9 @@ class Session(Agent):
             else:
                 self.end = "finished"
             while self.qi < len(self.questions):          # what the budget did not reach
-                q = self.questions[self.qi]
-                self.records.append({"position": self.qi + 1, "id": q["id"], "status": "unanswered", "reason": "budget", "answer": "",
-                                     "tokens": self.budget.used - self.q_start_used, "cumulative_tokens": self.budget.used,
-                                     "cumulative_share": round(self.budget.share_used(), 4), "folds": self.folds,
-                                     "handoffs": self.handoffs, "context_share": self.share(), "steps": self.q_steps})
+                self.records.append(self._record("unanswered", "budget", ""))
                 self.qi += 1
-                self.q_start_used, self.q_steps = self.budget.used, 0
+                self.q_start_used, self.q_start_tokens, self.q_steps = self.budget.used, self.client.tokens_used, 0
             self.save()
             return self.result()
         finally:
@@ -521,8 +677,10 @@ class Session(Agent):
         st = {"qi": self.qi, "messages": self.messages, "records": self.records, "subs": self.subs, "events": self.events,
               "diagnostics": self.diagnostics, "folds": self.folds, "handoffs": self.handoffs, "steps": self.steps,
               "q_steps": self.q_steps, "q_errors": self.q_errors, "q_handoffs": self.q_handoffs, "q_start_used": self.q_start_used,
+              "q_start_tokens": self.q_start_tokens, "handoffs_failed": self.handoffs_failed, "reminders": self.reminders,
+              "observed": self.observed, "out_tokens": self.out_tokens, "out_calls": self.out_calls,
               "truncations": self.truncations, "dropped": self.dropped, "end": self.end, "used": self.budget.used,
-              "lost_tokens": self.lost_tokens,
+              "tokens_used": self.client.tokens_used, "lost_cost": self.lost_cost, "prices": self.client.prices.sha256,
               "scratch": self.policy.scratch if self.policy else {}, "fixed_scratch": self.policy.fixed_scratch if self.policy else {},
               "policy_calls": self.policy.calls if self.policy else {}, "policy_fallbacks": self.policy.fallbacks if self.policy else [],
               "ids": [q["id"] for q in self.questions]}
@@ -534,39 +692,56 @@ class Session(Agent):
 
     def resume(self) -> bool:
         """Take the session up from ``state.json``; False when there is none. The budget is what the ledger says:
-        tokens a lost step spent stay booked (``lost_tokens``), none is booked twice."""
+        what a lost step spent stays booked (``lost_cost``), nothing is booked twice."""
         if not self.state_path.is_file():
             return False
         st = json.loads(self.state_path.read_text(encoding="utf-8"))
         if st["ids"] != [q["id"] for q in self.questions]:
             raise ValueError(f"{self.state_path}: saved for another chain of questions")
+        COST.same_list(str(st.get("prices") or ""), self.client.prices, str(self.state_path))
         for k in ("qi", "messages", "records", "subs", "events", "diagnostics", "folds", "handoffs", "steps", "q_steps", "q_errors",
-                  "q_handoffs", "q_start_used", "truncations", "dropped", "end"):
+                  "q_handoffs", "q_start_used", "q_start_tokens", "handoffs_failed", "reminders", "observed", "out_tokens", "out_calls",
+                  "truncations", "dropped", "end"):
             setattr(self, k, st[k])
         if self.policy is not None:
             self.policy.scratch, self.policy.fixed_scratch = st["scratch"], st["fixed_scratch"]
             self.policy.calls.update(st["policy_calls"])
             self.policy.fallbacks = list(st["policy_fallbacks"])
         spent = self.client.ledger.total()
-        self.lost_tokens = int(st.get("lost_tokens", 0)) + spent - int(st["used"])
+        self.lost_cost = int(st.get("lost_cost", 0)) + spent - int(st["used"])
+        self.client.tokens_used = self.client.ledger.tokens()
         self.budget.restore(spent)
         self.safety.restore(spent)
-        self.events.append({"event": "resumed", "step": self.steps, "lost_tokens": spent - int(st["used"])})
+        self.events.append({"event": "resumed", "step": self.steps, "lost_cost": COST.shown(spent - int(st["used"]))})
         return True
 
     def result(self) -> dict[str, Any]:
-        rows = self.client.ledger.rows()
-        by_role: dict[str, int] = {}
+        rows = [r for r in self.client.ledger.rows() if r.get("event") in ("call", "call_failed")]
+        tok_role: dict[str, int] = {}
+        tok_model: dict[str, int] = {}
+        cost_role: dict[str, int] = {}
+        cost_model: dict[str, int] = {}
         for r in rows:
-            by_role[r["role"]] = by_role.get(r["role"], 0) + int(r.get("input_tokens", 0)) + int(r.get("output_tokens", 0))
+            n = int(r.get("input_tokens", 0)) + int(r.get("output_tokens", 0))
+            for d, e, key in ((tok_role, n, r["role"]), (tok_model, n, r["model"]), (cost_role, int(r.get("cost_units", 0)), r["role"]),
+                              (cost_model, int(r.get("cost_units", 0)), r["model"])):
+                d[key] = d.get(key, 0) + e
+        sh = lambda d: {k: COST.shown(v) for k, v in d.items()}  # noqa: E731
         return {"arm": asdict(self.arm), "limits": asdict(self.lim), "end": self.end, "questions": self.records,
-                "tokens": {"session": self.budget.used, "limit": self.budget.limit, "by_role": by_role, "lost_on_interrupt": self.lost_tokens,
+                "cost": {"session": COST.shown(self.budget.used), "limit": COST.shown(self.budget.limit), "by_role": sh(cost_role),
+                         "by_model": sh(cost_model), "lost_on_interrupt": COST.shown(self.lost_cost),
+                         "subagents": round(sum(s["cost"] for s in self.subs), 4)},
+                "tokens": {"session": sum(tok_role.values()), "by_role": tok_role, "by_model": tok_model,
                            "subagents": sum(s["tokens"] for s in self.subs)},
-                "counts": {"steps": self.steps, "folds": self.folds, "handoffs": self.handoffs, "subagents": len(self.subs),
+                "prices": self.client.prices.record(),
+                "counts": {"steps": self.steps, "folds": self.folds, "handoffs": self.handoffs, "handoffs_failed": self.handoffs_failed,
+                           "reminders": self.reminders, "subagents": len(self.subs),
                            "subagent_steps": sum(s["steps"] for s in self.subs), "subagents_returned": sum(1 for s in self.subs if s["returned"]),
                            "truncations": self.truncations, "calls": len([r for r in rows if r.get("event") == "call"]),
                            "failed_calls": len([r for r in rows if r.get("event") == "call_failed"])},
+                "observe": {"tokens_before": self.observed[0], "tokens_after": self.observed[1],
+                            "ratio": round(self.observed[1] / self.observed[0], 4) if self.observed[0] else None},
                 "subagents": self.subs, "diagnostics": self.diagnostics, "events": self.events,
                 "policy": self.policy.record() if self.policy else None,
-                "roles": {n: self.client.role(n).public() for n in ("executor", "subagent", "summary") if n in self.client._roles},
+                "roles": {n: r.public() for n, r in sorted(self.client._roles.items()) if not n.startswith("judge")},
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

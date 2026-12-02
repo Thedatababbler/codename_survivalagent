@@ -15,5 +15,5 @@ def handoff(messages, state, tools):
         return "\n\n".join(parts)
 
     brief = tools.summarize(render(messages[1:cut]), instruction, state["summary_max_tokens"])
-    result = tools.spawn(brief, "", int(0.3 * state["budget_left_tokens"]), state["sub_max_steps"])
+    result = tools.spawn(brief, "", 0.3 * state["cost_left"], state["sub_max_steps"])
     return messages[:2] + [{"summary": True, "content": brief}, {"summary": True, "content": result}] + messages[cut:]

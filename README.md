@@ -40,7 +40,7 @@
     # 本地栈（真实模型时花额度）
     uv run python scripts/lh_prepare_tokenizer.py <分词器>   # 部署时准备计数器的文件
     uv run python scripts/bcp_prepare.py ...                # 建索引、密封题目、划分、题目串
-    uv run python scripts/lh_run.py --run <名> --arm <组> --split dev --batch-tokens <上限>
+    uv run python scripts/lh_run.py --run <名> --arm <组> --split dev --batch-budget <上限，以成本计>
     uv run python scripts/lh_judge.py --run <名> --arm <组> --token-cap <上限>
     uv run python scripts/slurm_render.py                   # 由配置生成 slurm 提交脚本
 

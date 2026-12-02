@@ -918,3 +918,38 @@ ContextBench 设置的行为没有变（黄金回放逐字一致，正对照 76/
 - 驱动程序不是 root 时：启动器、守卫、`grant` 都拒绝运行并报错（原来静默跳过切换用户这一步）。
 
 本地模型、交接、题目串、BrowseComp-Plus 的接入是另一套代码（`src/survival/lh/`），说明见 `docs/survival_local_handoff.md` 与 `docs/LOCAL_STACK.md`。
+
+## 27. 统一接口：`observe`、`handoff`、成本记录（2026-12-02）
+
+用户 2026-12-02 的决定（原文在 `docs/survival_local_handoff.md` §7）：ContextBench 与本地栈用同一套策略函数接口，每次模型调用按价目表记成本。
+
+**函数。** 在原来的三个之外，skill 文档可以再带两个：`observe(output, state)`（`memory-compaction`）和 `handoff(messages, state, tools)`（`subagent-handoff`）；
+`decide` 可以返回 `"handoff"`。文档里没有这两个函数时，程序用 `configs/cb_policy_pi0/` 里的固定副本，它们什么都不做（哈希同样锁在 `cb_policy.PI0_SHA256`）。
+π_0（`configs/cb_skills_pi0`）和 e5 的 g06（`configs/cb_skills_e6_parent`，e6 的父代）已经带上这两个空函数，由 `scripts/cb_build_unified.py` 生成，原来的三个函数一字未动。
+"人工指示"对照组随 π_0 重新生成。
+
+**默认不变。** `RunConfig.handoff` 默认关：`decide` 要求交接只记为诊断项，不会启动任何子智能体；读数还是原来那一行。固定的 `observe` 不会被调用。
+黄金回放（π_0、g03、g03cap 共 12 次脚本运行，1711 个快照）在 π_0 带着两个空函数的情况下与 87571c4 的基准逐字一致。
+
+**交接打开时**（`RunConfig.handoff=True`，e6 用）：
+
+- `handoff` 可以调用 `tools.spawn(brief, carry, budget, max_steps, window, model)`；`brief` 和 `carry` 的每一行必须来自上下文或本次的 `summarize` 回复；一次最多 2 个子智能体。
+- 子智能体就是本地栈的那一个（规则见 `docs/LOCAL_STACK.md` §10）：自己的沙盒目录里的一个 shell，读不到运行目录和密封目录，没有网络；提示词 `configs/roles_cb/subagent.md`；
+  模型、可选模型表和上限在 `configs/contextbench.yaml` 的 `handoff` 一节。它的命令进入越界扫描；它写到自己目录里的内容计入"任务内容落盘"的合规检查。
+- 失败的交接（破坏规则、崩溃、没开子智能体就改写上下文）不改变上下文，程序随后用 π_0 的 `compact` 压缩一次（`why: handoff failed`）。
+- 成功的交接之后不发提醒。
+- 读数末尾多一项 `| next step ~C`：写这一行时的上下文（含它所结束的那条输出）再走一步的大致成本。**它不包含之后才送达的下一条操作**，所以对一次调用的实际成本是低估的；
+  函数 state 里的 `step_cost` 在调用前即时计算，包含已送达的操作。
+
+**成本。** ContextBench 上成本**不设硬上限**（流式题目中途掐断无法评分），只记录：`result.json` 的 `cost`（执行者、总结、子智能体各自的调用数、程序自己数的输入输出 token、
+按价目表的成本）、`handoff`（次数、失败次数、每个子智能体一条记录、诊断项）、`observe`（进入上下文前后的长度比）。这三项也在 `digest.json` 里（只有数字）。
+这里的 token 是未校准的 `o200k_base` 计数，与 `tokens`（服务端数字，单次安全上限与批次上限仍按它）不是同一把尺。子智能体的 token 按程序自己的计数记进运行账本，
+它的成本上限不超过"安全上限剩余 token 的 `sub_budget_share`"能买到的量，所以不会把一次运行推过安全上限。
+折叠次数、交接次数只记录；交接次数另有一个安全池（`max_handoffs`）。
+
+**不适用**：`give_up`。**冻结**：超窗恢复（回滚、强制压缩）沿用原做法。
+
+**对比时注意**：交接打开的运行，读数多了一项，与之前（e5、探测）的运行不是完全相同的执行者输入；e6 内部父代与子代用同一设置，可以互比。
+
+**正对照**：`scripts/positive_control_cost.py` 的 B、C 两部分；黄金回放仍在 `scripts/positive_control_policy.py`。
+e6 的两关评估循环（§7.5 的规则）**还没有实现**；现有的 `CBEvolution` 是 e5 的规则。

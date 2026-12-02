@@ -1,0 +1,11 @@
+# "人工先验" (user decision 2026-12-02): the base version plus a piece of advice written by a person. The advice is
+# the user's to give: until `prior` holds a text the group does not run. Nobody else writes it.
+# Base: both allowed, the fixed rule of both_fixed. The advice is added to the executor's system prompt under the
+# heading "Advice on managing your resources".
+name: human_prior
+policy: configs/lh_policies/both_fixed
+allow_fold: true
+allow_handoff: true
+max_folds: 40
+max_handoffs: 8
+prior: configs/human_prior/advice.md

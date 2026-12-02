@@ -72,3 +72,8 @@ def compact(messages, state, tools):
     summary = tools.summarize(render(messages[2:cut]), instruction, state["summary_max_tokens"])
     return messages[:2] + [{"summary": True, "content": summary}] + messages[cut:]
 ```
+
+```python
+def observe(output, state):
+    return output
+```

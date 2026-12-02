@@ -58,9 +58,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "token-reminder": {"actions": ("remind",), "functions": ("remind",),
                        "params": {"advise": ("wrap_up", "request_topup", "either"), "repeat": "flag"}},
     "memory-compaction": {"actions": ("framework_compaction", "request_compaction", "force_compaction"),
-                          "functions": ("decide", "compact"),
+                          "functions": ("decide", "compact", "observe"),
                           "params": {"keep_recent_turns": "count", "keep_recent_share": "ratio", "use_memory": "flag"}},
-    "subagent-handoff": {"actions": ("suggest_handoff",),
+    "subagent-handoff": {"actions": ("suggest_handoff",), "functions": ("handoff",),
                          "params": {"quota_share": "ratio", "mode": ("fixed", "judge")}},
     "review-repair-dispatch": {"actions": ("suggest_review", "suggest_repair"),
                                "params": {"default_quota_share": "ratio", "review_quota_share": "ratio",
@@ -229,7 +229,7 @@ def extract_functions(body: str, allowed: tuple[str, ...]) -> tuple[dict[str, st
         elif name in out:
             problems.append(f"function {name} is given twice")
         else:
-            problems += policy_ast.check(src, name)
+            problems += policy_ast.check(src, name, ("spawn",) if name == "handoff" else ())
             out[name] = src
     rest = _CODE_BLOCK.sub("", body)
     if "```" in rest:

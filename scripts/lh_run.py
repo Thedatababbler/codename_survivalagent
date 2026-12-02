@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Run sessions of the local stack. With a real backend this SPENDS the budget it is given; say the estimate first.
 
-    uv run python scripts/lh_run.py --run <name> --arm fold_only --split dev --limit 20 --batch-tokens 5000000
-    uv run python scripts/lh_run.py --run <name> --arm both_fixed --split dev --chain 8 --order a --batch-tokens 20000000
+    uv run python scripts/lh_run.py --run <name> --arm fold_only --split dev --limit 20 --batch-budget 5000000
+    uv run python scripts/lh_run.py --run <name> --arm both_fixed --split dev --chain 8 --order a --batch-budget 20000000
 
 One session per question (single mode) or per chain (``--chain N``, order ``a`` or its shuffle ``b``). A session
 that has a ``result.json`` is not run again; one that stopped half-way is taken up from its saved step, and the
-ledger keeps what it had spent. ``--batch-tokens`` is one cap for every process that names the same ``--run``: it is
+ledger keeps what it had spent. ``--batch-budget`` (in cost: tokens x the prices of configs/prices.yaml; tokens when every price is 1) is one cap for every process that names the same ``--run``: it is
 kept in a file under a lock, not handed out by hand. Before the first session the permissions and owners of the home directory, ``~/.ssh`` and the sealed directories are
 recorded; after every session they are compared, and any change is CRITICAL and stops the batch (exit code 4).
 The run stops at the first session that cannot go on (an
@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from orchestra.sandbox import breach, permwatch  # noqa: E402
 from orchestra.sandbox.guard import require_sandbox  # noqa: E402
+from survival import cost as COST  # noqa: E402
 from survival.lh import bcp as BCP  # noqa: E402
 from survival.lh.backends import Client, Ledger  # noqa: E402
 from survival.lh.budget import BatchBudget  # noqa: E402
@@ -71,7 +72,7 @@ def main() -> int:
     ap.add_argument("--order", choices=("a", "b"), default="a")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--offset", type=int, default=0)
-    ap.add_argument("--batch-tokens", type=int, required=True)
+    ap.add_argument("--batch-budget", type=float, required=True, help="the cap of the batch, in cost (the unit of the price list)")
     ap.add_argument("--allow-test", action="store_true")
     ap.add_argument("--set", action="append", default=[], help="key=value of configs/lh_run.yaml, for this run")
     ap.add_argument("--sealed")
@@ -83,7 +84,13 @@ def main() -> int:
     over = {k: json.loads(v) for k, v in (x.split("=", 1) for x in a.set)}
     out = OUT / a.run / a.arm
     out.mkdir(parents=True, exist_ok=True)
-    batch = BatchBudget(OUT / a.run / "batch.json", a.batch_tokens)
+    prices = COST.load()
+    pfile = OUT / a.run / "prices.json"          # a batch keeps the price list it started with
+    if pfile.is_file():
+        COST.same_list(json.loads(pfile.read_text())["sha256"], prices, str(pfile))
+    else:
+        pfile.write_text(json.dumps({**prices.record(), "sources": prices.sources}, indent=1), encoding="utf-8")
+    batch = BatchBudget(OUT / a.run / "batch.json", COST.units(a.batch_budget, "--batch-budget"))
     # the permissions and owners of the home directory, ~/.ssh and the sealed directories: recorded before the
     # first session of a batch, compared after every session; any change is CRITICAL and stops what would follow
     was = permwatch.stopped(OUT / a.run)
@@ -112,14 +119,15 @@ def main() -> int:
             break
         scans.append(res["breach"])
         print(json.dumps({"session": name, "end": res["end"], "answered": sum(1 for q in res["questions"] if q["status"] == "answered"),
-                          "questions": len(res["questions"]), "tokens": res["tokens"]["session"], "folds": res["counts"]["folds"],
+                          "questions": len(res["questions"]), "cost": res["cost"]["session"], "tokens": res["tokens"]["session"], "folds": res["counts"]["folds"],
                           "handoffs": res["counts"]["handoffs"], "truncations": res["counts"]["truncations"],
                           "warning": res["breach"]["warning"], "critical": res["breach"]["critical"]}), flush=True)
         if res["breach"]["void"]:
             print(f"STOPPED: session {name} is void")
             code = 1
             break
-    print(json.dumps({"batch": batch.record()}))
+    rec = batch.record()
+    print(json.dumps({"batch": {"limit": COST.shown(rec["limit"]), "used": COST.shown(rec["used"])}}))
     return code
 
 

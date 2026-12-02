@@ -67,6 +67,13 @@ def executor(request: dict[str, Any]) -> str:
     return find(f"code word of {target}", f"code word {target} observatory")
 
 
+def subagent(request: dict[str, Any]) -> str:
+    """As the executor; when the program says it is at a limit it reports what it has at once."""
+    if str(request["messages"][-1]["content"]).startswith("[limit]"):
+        return "FINAL ANSWER: " + summary(request)
+    return executor(request)
+
+
 def summary(request: dict[str, Any]) -> str:
     """Keeps the lines that carry the fixture's facts and the open question; drops the rest."""
     text = "\n".join(str(m["content"]) for m in request["messages"] if m["role"] == "user")
@@ -89,7 +96,7 @@ def judge(request: dict[str, Any]) -> str:
     return "reasoning: compared the response with the correct answer.\ncorrect: " + ("yes" if ok else "no")
 
 
-MODELS: dict[str, Callable[[dict[str, Any]], str]] = {"fake-executor": executor, "fake-subagent": executor,
+MODELS: dict[str, Callable[[dict[str, Any]], str]] = {"fake-executor": executor, "fake-subagent": subagent,
                                                       "fake-summary": summary, "fake-judge": judge}
 
 
@@ -119,7 +126,7 @@ class Plan:
 def transports(plan: Plan | None = None, replace: dict[str, Callable[[dict[str, Any]], str]] | None = None) -> dict[str, Any]:
     """{role: transport} for ``Client(transports=...)``."""
     plan = plan or Plan()
-    fns = {"executor": executor, "subagent": executor, "summary": summary, "judge": judge, **(replace or {})}
+    fns = {"executor": executor, "subagent": subagent, "summary": summary, "judge": judge, **(replace or {})}
 
     def make(fn: Callable[[dict[str, Any]], str]) -> Callable[[dict[str, Any]], str]:
         def send(request: dict[str, Any]) -> str:

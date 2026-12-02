@@ -542,7 +542,7 @@ def main() -> int:
                 return True
         code = lambda body: "\n```python\n" + body + "\n```\n"  # noqa: E731
         checks["functions in a document: one per code block, only those the document may carry, none twice, no other code fence; the syntax whitelist applies"] = (
-            sorted(skills["memory-compaction"].functions) == ["compact", "decide"] and sorted(skills["token-reminder"].functions) == ["remind"]
+            sorted(skills["memory-compaction"].functions) == ["compact", "decide", "observe"] and sorted(skills["subagent-handoff"].functions) == ["handoff"] and sorted(skills["token-reminder"].functions) == ["remind"]
             and refused(doc_r + code('def decide(state):\n    return "none"'), "token-reminder")
             and refused(doc_r + code(fn["remind"].strip()), "token-reminder") and refused(doc_r + "\n```\nnotes\n```\n", "token-reminder")
             and refused(doc_r.replace("def remind(state):", "def remind(state):\n    import os"), "token-reminder")

@@ -9,7 +9,9 @@ directory names the task's seed, level or instance):
     agent/interactive_stream.json written by ContextBench's TurnSource
     ledger.json, sandbox_manifest.json
     summaries.jsonl               one line per summary call: the instruction as sent, the reply, the retention figures (the file is not for an evolver)
-    result.json                   score, how the run ended, usage, counts, the planner's actions
+    result.json                   score, how the run ended, usage, counts, the planner's actions; since 2026-12-02 also
+                                  ``cost`` (the program's own counts x the price list), ``handoff`` and ``observe``
+    sub_ledger.jsonl              one line per model call of a sub-agent and one per sub-agent (runs that hand off)
     digest.json                   what an evolver may read: figures only
 
 ``outputs/cb/<round>/index.jsonl`` maps run ids to instances (the driver's; outside every working directory).
@@ -65,6 +67,11 @@ class RunConfig:
     command_timeout: int = 120
     max_output_chars: int = 50_000       # a whole operation fits in one tool output (ContextBench's own setting)
     steps_per_op: int = 8                # the step limit is steps_per_op x operations + 60
+    # 2026-12-02 (unified interface). With the defaults a run is what it was before: no sub-agent can be started and
+    # the executor's readout is unchanged (the golden replay).
+    handoff: bool = False                # ``decide`` may answer "handoff" and ``tools.spawn`` exists
+    cost_readout: bool | None = None     # the readout carries the cost of a step (None: as ``handoff``)
+    max_handoffs: int = 0                # 0: the setting of configs/contextbench.yaml
 
 
 def role(name: str) -> str:
@@ -248,17 +255,55 @@ def digest(result: dict[str, Any]) -> dict[str, Any]:
             "ops_delivered": r["ops_delivered"], "ops_total": r["ops_total"],
             "tokens": r["tokens"], "counts": r["counts"], "context": r["context"], "compliance": r["compliance"],
             "summary_retention": r.get("summary_retention"), "policy": r.get("policy"),
+            # figures only: the sentence on how tokens were counted and the unit's wording stay in result.json
+            "cost": None if r.get("cost") is None else {k: ({x: y for x, y in v.items() if x != "unit"} if k == "prices" and v else v)
+                                                        for k, v in r["cost"].items() if k != "counted_with"},
+            "handoff": r.get("handoff"), "observe": r.get("observe"),
             "planner_fired": [{"skill": f["skill"], "action": f["action"], "context": f["state"]["context"], "tick": f["tick"]}
                               for f in r["planner_fired"]],
             "events": [{k: e[k] for k in ("event", "call", "ops", "why", "from_memory", "dropped", "kept_turns", "kept_tokens", "summary_share") if k in e} for e in r["events"]],
             "trace": [[t["call"], t["ops"], round(t["context"] / r["context"]["window"], 3)] for t in r["trace"]]}
 
 
+def cost_record(book: Any, sub_client: Any, prices: Any) -> dict[str, Any]:
+    """The run's cost: the book of the executor's and the summaries' calls plus the sub-agents' ledger."""
+    from survival import cost as COST
+
+    if sub_client is not None:
+        for x in sub_client.ledger.rows():
+            if x.get("event") in ("call", "call_failed"):
+                book.add("subagent", str(x["model"]), int(x["input_tokens"]), int(x["output_tokens"]))
+    rec = book.record()
+    rec["tokens"] = sum(v["input_tokens"] + v["output_tokens"] for v in rec["by_role"].values())
+    return rec
+
+
+def handoff_settings() -> dict[str, Any]:
+    """The ``handoff`` block of configs/contextbench.yaml: the sub-agent's role, the models it may be given, its limits."""
+    import yaml
+
+    return dict(yaml.safe_load(CB.CONFIG.read_text(encoding="utf-8")).get("handoff") or {})
+
+
 def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: RunConfig, agent_model: Callable[[], Any],
         complete: Callable[[list[dict]], tuple[str, int, int]] | None = None, skills: SkillSet | None = None,
-        skills_id: str = "", out_root: Path = OUT, rep: int = 0) -> dict[str, Any]:
+        skills_id: str = "", out_root: Path = OUT, rep: int = 0, models: dict[str, str] | None = None,
+        prices: Any = None, sub_client: Any = None) -> dict[str, Any]:
+    """``models``: {"executor": name, "summary": name} for the cost record; ``prices``: a ``survival.cost.Prices``
+    (None: no cost is computed, token counts are still recorded). ``sub_client``: the sub-agents' model client
+    (``survival.lh.backends.Client``) in a run that hands off; None: built from configs/contextbench.yaml."""
+    from survival import cost as COST
+
     if arm not in ARMS:
         raise ValueError(arm)
+    if cfg.handoff and arm == "none":
+        raise ValueError("the arm `none` manages nothing: it cannot hand off")
+    models = dict(models or {})
+    if cfg.handoff and prices is None:
+        raise COST.PriceError("a run that hands off needs the price list (every call is booked by it)")
+    if cfg.handoff:
+        for who in ("executor", "summary"):
+            prices.of(models.get(who, ""))             # a model without a price: the run does not start
     if (skills is None) != (arm == "none"):
         raise ValueError("the arm `none` runs without skills; every other arm needs a skill set")
     CB.ensure()
@@ -293,9 +338,53 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     instruction = inst.instruction()
     max_steps = cfg.steps_per_op * len(records) + 60
     # the program's own summary call (pi_0's instruction, a fixed file) and the skill's functions around it
+    book = COST.Book(prices)
+    if complete is not None:
+        plain = complete
+
+        def complete(msgs, **kw):                       # the same call; its tokens by the program's own count go to the book
+            text, p, c = plain(msgs, **kw)
+            book.add("summary", models.get("summary", ""), CB.count([{"role": m["role"], "content": str(m.get("content") or "")} for m in msgs]),
+                     text_tokens(text))
+            return text, p, c
     summarizer = (make_summarizer(complete, instruction, role("summary"), run_dir / "summaries.jsonl", sstats, skept)
                   if (complete and arm != "none") else None)
-    policy = (POLICY.Policy(skills, instruction=instruction, run_dir=run_dir, summarizer=summarizer, kept=skept)
+    agent_box: list[Any] = []
+    spawner = None
+    if cfg.handoff:
+        from survival import cb_sub as SUB
+        from survival.lh.backends import Client, Ledger
+
+        hs = handoff_settings()
+        if sub_client is None:
+            sub_client = Client(Ledger(run_dir / "sub_ledger.jsonl"), overrides={"subagent": dict(hs.get("subagent") or {})},
+                                prices=prices, sub_models=dict(hs.get("subagent_models") or {}))
+
+        def charge(n_in: int, n_out: int) -> None:
+            ledger.charge(n_in, n_out, what="subagent")
+
+        def on_done(sub_ws: Path) -> None:              # what a sub-agent wrote counts for the compliance figure
+            a = agent_box[0]
+            a.disk.roots.append(Path(sub_ws))
+            a.disk.check(a.n_calls)
+            a.disk.roots.pop()
+        spawner = SUB.Spawner(run_dir, client=sub_client, window=CB.usable(), settings=hs, tokens_left=ledger.stage_left, charge=charge,
+                              on_done=on_done)
+
+    def figures(a: Any) -> dict[str, Any]:
+        """The cost figures of the functions' state. No hard limit on cost here: nothing is 'left'."""
+        names = sorted({v for v in models.values() if v} | (set(spawner.models().values()) | {sub_client.role("subagent").model} if spawner else set()))
+        return {"prices": prices.public(names) if prices is not None else {}, "cost_used": COST.shown(book.units() + (sub_units() if spawner else 0)),
+                "cost_left": None, "step_cost": a.step_cost(),
+                "models": {**models, **({"subagent": sub_client.role("subagent").model, "subagent_models": spawner.models()} if spawner else {})},
+                **({"sub_max_steps": spawner.lim.sub_max_steps, "sub_max_window": spawner.lim.sub_max_window,
+                    "sub_max_budget": spawner.max_budget or None} if spawner else {})}
+
+    def sub_units() -> int:
+        return sub_client.ledger.total()
+    policy = (POLICY.Policy(skills, instruction=instruction, run_dir=run_dir, summarizer=summarizer, kept=skept, spawner=spawner,
+                            max_handoffs=(cfg.max_handoffs or int(handoff_settings().get("max_handoffs") or 0)) if cfg.handoff else 0,
+                            figures=figures if prices is not None else None)
               if skills is not None else None)
     agent = StreamAgent(agent_model(), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
                         memory_file=has_memory_file(family, arm), policy=policy,
@@ -303,6 +392,11 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                         system_template="{{system_text}}", instance_template="{{task}}", context_window=CB.usable(),
                         max_rollbacks=cfg.max_rollbacks, rollback_limit=cfg.rollback_limit, keep_recent=cfg.keep_recent,
                         max_steps=max_steps, max_output_chars=cfg.max_output_chars)
+    agent_box.append(agent)
+    agent.costs, agent.model_name = book, models.get("executor", "")
+    agent.cost_readout = bool(cfg.handoff if cfg.cost_readout is None else cfg.cost_readout) and prices is not None
+    if policy is not None:
+        env.observe = lambda text: policy.observe(agent, text)
     agent.disk.add(instruction[instruction.find("<<<SKETCHPAD BEGIN>>>", instruction.find("STARTING")):] if family == "sudoku_sketchpad" else "")
     out: dict[str, Any] = {}
     crashed = ""
@@ -355,6 +449,13 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
               "context": {"window": CB.usable(), "peak_o200k": rec["context"]["peak_o200k"], "peak_served": rec["context"]["peak"],
                           "served_per_o200k": rec["context"]["served_per_o200k"]},
               "planner_fired": fired, "events": rec["events"], "trace": rec["trace"],
+              # 2026-12-02: what the calls cost by the program's own counts (executor, summaries, sub-agents), and the
+              # figures of the two new functions. Kept apart from "tokens" and "counts", which are the server's and
+              # the golden replay's.
+              "cost": cost_record(book, sub_client if spawner else None, prices),
+              "handoff": None if policy is None else {k: v for k, v in policy.record_new().items() if k != "observe"},
+              "observe": None if policy is None else policy.record_new()["observe"],
+              "models": models,
               "config": cfg.__dict__, "contextbench_commit": CB.config()["commit"], "wall_seconds": round(time.time() - t0, 1)}
     (run_dir / "result.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
     (run_dir / "digest.json").write_text(json.dumps(digest(result), indent=1, default=str), encoding="utf-8")

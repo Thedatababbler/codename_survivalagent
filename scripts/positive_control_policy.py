@@ -226,12 +226,12 @@ def main() -> int:
                                  "result": result[:200], "expected": expected}) + "\n")
 
     fake = lambda msgs, **kw: ("SUMMARY REPLY: the agent took in the operations so far and kept what it was told to keep.\nreply line two", 100, 10)  # noqa: E731
-    pi0_fn = POLICY.functions_of(load_skillset(PI0))
+    pi0_fn = POLICY.functions_of(load_skillset(PI0))          # five since 2026-12-02 (observe and handoff: the do-nothing copies)
     g03_fn = POLICY.functions_of(load_skillset(G03))
     try:
         # ---------------------------------------------------------------- 1. the fixed copy
-        checks["fixed pi_0 copy: the three files match their locked hashes and are word for word the functions of pi_0's documents"] = (
-            POLICY.pi0_sources() == pi0_fn and all(len(h) == 64 for h in POLICY.PI0_SHA256.values()))
+        checks["fixed pi_0 copy: the five files match their locked hashes and are word for word the functions of pi_0's documents"] = (
+            POLICY.pi0_sources() == pi0_fn and set(pi0_fn) == set(POLICY.ALL) and all(len(h) == 64 for h in POLICY.PI0_SHA256.values()))
         # the control group "manual instruction" (2026-11-30): pi_0 with another summary instruction and nothing else
         import ast
         import filecmp
@@ -503,7 +503,7 @@ def main() -> int:
             ln.strip() for n in POLICY.FUNCTIONS for ln in pi0_fn[n].splitlines()}
         checks["e5: the only parent is pi_0's functions; what the evolver is shown holds none of g03's code, no proposal of an earlier evolution and nothing about verbatim_capped"] = (
             DRIVER.PI0 == PI0 and fresh_evo.state["frontier"] == ["pi0"] and list(fresh_evo.state["combos"]) == ["pi0"] and fresh_evo.state["history"] == []
-            and EVO.current_functions({n: (fresh_evo.skills_dir("pi0") / n / "SKILL.md").read_text() for n in EVO.EVOLVED}) == pi0_fn == POLICY.pi0_sources()
+            and EVO.current_functions({n: (fresh_evo.skills_dir("pi0") / n / "SKILL.md").read_text() for n in EVO.EVOLVED}) == {n: pi0_fn[n] for n in POLICY.FUNCTIONS} == {n: POLICY.pi0_sources()[n] for n in POLICY.FUNCTIONS}
             and not re.search(r"verbatim|capped|summary_cap|carry_previous|carried|carry over|g03|\be[1-4]\b|word for word at the start", shown_e5, re.I)
             and not any(m in shown_e5 for m in g03_marks) and not (g03_lines & {ln.strip() for ln in shown_e5.splitlines()}) and len(g03_lines) > 20
             and "EARLIER PROPOSALS" not in shown_e5 and all(pi0_fn[n].strip() in shown_e5 for n in POLICY.FUNCTIONS)

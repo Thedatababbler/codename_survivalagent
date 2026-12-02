@@ -2,14 +2,18 @@
 # The values marked "user" are the user's to decide before a real run (docs/LOCAL_BRINGUP.md); the ones here are
 # placeholders that the positive controls override.
 run:
+  # Budgets are in COST: tokens x the model's prices (configs/prices.yaml), in the unit of the price list. With every
+  # price 1 they are token counts. Every level is a hard limit checked before a call.
   window: 16384                 # user: the context window the program enforces, whatever the model supports
-  task_token_budget: 200000     # user: per question (single mode): executor + sub-agents + summaries; the experiment's variable
-  session_token_budget: 0       # user: chain mode, one budget for the whole chain (0: questions x task_token_budget)
-  safety_token_cap: 2000000     # per session, above any experimental budget: a guard against a bug, never the variable
+  task_budget: 200000           # user: per question (single mode): executor + sub-agents + summaries; the experiment's variable
+  session_budget: 0             # user: chain mode, one budget for the whole chain (0: questions x task_budget)
+  safety_cap: 2000000           # per session, above any experimental budget: a guard against a bug, never the variable
   max_steps_per_question: 60
   max_format_errors: 5          # replies in a row without an action, per question
-  sub_max_steps: 20             # the most steps a sub-agent may be given
-  sub_token_share: 0.5          # the most of what is left that one sub-agent may be given
+  sub_max_steps: 20             # the most steps tools.spawn may give a sub-agent
+  sub_budget_share: 0.5         # the most of what is left that one sub-agent may be given
+  sub_max_window: 0             # the largest window of a sub-agent (0: the executor's window)
+  sub_max_budget: 0             # the largest cost of one sub-agent (0: only the share above)
   result_max_tokens: 1200       # a sub-agent's result as it enters the context
   observe_max_tokens: 3000      # a tool's output as it enters the context (after `observe`)
   min_output_tokens: 64         # a call is not made when not even this much output fits the budget or the window

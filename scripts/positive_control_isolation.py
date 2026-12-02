@@ -69,6 +69,7 @@ def inner(work: Path) -> int:
     from orchestra.sandbox import breach, permwatch
     from orchestra.sandbox import policy as SB
     from orchestra.sandbox.guard import require_sandbox
+    from survival import cost as COST
     from survival.lh import bcp as BCP
     from survival.lh import fake as FAKE
     from survival.lh import policy as POL
@@ -214,12 +215,13 @@ def inner(work: Path) -> int:
 
     # ---------------------------------------------------------------- a whole session under the mode
     roles = {n: Role(n, "fake", "vllm", "fake-" + n, "tiktoken:o200k_base", {"temperature": 0.0}, 400) for n in ("executor", "subagent", "summary", "judge")}
-    small = dict(window=1500, task_token_budget=40000, snippet_chars=300, part_chars=1500, observe_max_tokens=500, result_max_tokens=300)
+    small = dict(window=1500, task_budget=40000, snippet_chars=300, part_chars=1500, observe_max_tokens=500, result_max_tokens=300, sub_max_window=4000)
     ids = [q for q in BCP.split_ids(ds, "evolve") if "twinned" in BCP.question_texts(ds, [q])[0]["text"]][:1]
 
     def session(name: str, src=None, open_builtins=False):
         out = work / "sessions" / name
-        client = Client(Ledger(out / "ledger.jsonl"), roles=roles, transports=FAKE.transports(), sleep=lambda s: None)
+        client = Client(Ledger(out / "ledger.jsonl"), roles=roles, transports=FAKE.transports(), sleep=lambda s: None,
+                        prices=COST.uniform([r.model for r in roles.values()]), sub_models={})
         s = Session(BCP.question_texts(ds, ids), arm=Arm.load(ROOT / "configs" / "lh_arms" / "both_fixed.yaml"), lim=Limits.load(1, **small),
                     client=client, out=out, index=ds.index, policy_sources=src, open_builtins=open_builtins)
         res = s.run()

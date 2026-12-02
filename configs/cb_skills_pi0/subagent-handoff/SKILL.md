@@ -23,3 +23,10 @@ memory file, so anything you need must be written there.
 ## Checking it worked
 After a handoff the memory file names what the worker finished and what is left, and the package still imports. A
 worker that ends with nothing written back, or with most of its quota unused, was given the wrong piece of work.
+
+## Functions
+
+```python
+def handoff(messages, state, tools):
+    return messages
+```

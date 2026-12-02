@@ -44,14 +44,14 @@ ContextBench 那套代码没有因此改变行为。被改动的共用文件：`
 
     decide(state) -> "none" | "compact" | "handoff" | "give_up"
     compact(messages, state, tools) -> messages          # tools.summarize, tools.count_tokens
-    handoff(messages, state, tools) -> messages          # 另有 tools.spawn(brief, carry, token_budget, max_steps)
+    handoff(messages, state, tools) -> messages          # 另有 tools.spawn(brief, carry, budget, max_steps, window, model)；见 §10
     observe(output, state) -> output
 
 - 运行方式与 ContextBench 的策略函数相同：语法树白名单、单独的沙盒子进程（智能体用户、无网络、无可读写目录）、每个返回值都检查、
   失败就退回固定函数（`configs/lh_policy_pi0/`，哈希锁在 `lh/policy.py`；其中 `compact` 与 ContextBench 的固定副本逐字节相同）。
 - `state` 只有数字和标志：上下文占比、窗口、剩余额度与已用占比、折叠与交接的已用次数和占比、已完成题数与总题数、本题步数等。没有题目内容。
 - 交接：`brief` 与 `carry` 的每一行必须是当前上下文里的行，或本次调用中 `tools.summarize` 的回复里的行；每次 `handoff` 最多 2 个子智能体；
-  子智能体的额度不超过剩余额度的 `sub_token_share`，它花的 token 全部记在本题（会话）的额度上；结果带 `[Sub-agent result]` 标记、
+  子智能体的额度不超过剩余额度的 `sub_budget_share`，它花的 token 全部记在本题（会话）的额度上；结果带 `[Sub-agent result]` 标记、
   长度有上限；子智能体没有策略、不能再开子智能体。交接失败（任何一项检查不过、超时、崩溃、没有真的开子智能体就改写上下文）→ 不交接，
   允许折叠时由程序用固定的 `compact` 折叠。
 - `give_up` 只在题目串里有效：当前题记为未答，下一题送达。单题时只记诊断项。
@@ -59,7 +59,7 @@ ContextBench 那套代码没有因此改变行为。被改动的共用文件：`
 
 ## 4. 额度、计数、账本、续跑
 
-- 层级：子智能体 → 会话（实验变量：单题时是 `task_token_budget`，题目串时是 `session_token_budget`）→ 安全上限 → 批次（可选）。
+- 层级：子智能体 → 会话（实验变量：单题时是 `task_budget`，题目串时是 `session_budget`；都以成本计，见 §10）→ 安全上限 → 批次（可选）。
 - 每次模型调用前：用程序自己的计数器数输入，预留“输入 + 允许的最大输出”；任何一层放不下就不调用。输出上限不超过剩余额度，
   回复若比允许的长就截短。结算数不可能超过预留数，所以没有任何一层会超过上限。
 - 批次额度是一个带文件锁的 JSON，多个进程共同扣减。
@@ -178,3 +178,68 @@ TCP 与 UDP；读驱动进程的环境变量、内存、根目录；`ptrace`、`
 6. **批次额度文件**依赖文件锁，在不支持 `flock` 的网络文件系统上不可靠；持有者崩溃后的预留只在下一个进程启动时回收。
 7. **`src/adamas_unit/`（冻结）里仍有写死的路径和默认模型名**，没有动；代码仓库实验（v0.2、v0.3）在新机器上没有数据，对应的正对照会整体标为跳过。
 8. **总结调用没有“回复不合格重试一次”**（ContextBench 那套有）；空回复按失败处理。
+
+## 10. 成本记账、子智能体规则、统一接口（2026-12-02 补充；与前文不一致处以本节为准）
+
+**唯一的规则**（`src/survival/cost.py`）：每次模型调用，不管谁发起，
+
+    成本 = 输入 token 数 × 该模型的输入单价 + 输出 token 数 × 该模型的输出单价
+
+token 数是程序自己的计数。交接没有特殊计费：交代文字是子智能体每次调用的输入，返回的结论此后是执行者每次调用的输入。
+进化者的调用记在自己的账本里（`backends.evolver_complete`），不进任何任务额度。
+
+**价目表** `configs/prices.yaml`：每个模型一组 `input` / `output` 和 `source`（来源必填）。仓库里是空的，由用户确认后填写；模型没有价格时运行拒绝启动。
+价目表的 sha256 写进每个结果；一批运行（`outputs/lh/<运行名>/prices.json`）和续跑的会话发现哈希变了就拒绝继续——改价目表等于另开一组实验。
+价格最多四位小数；程序内部把成本存成整数（单位的万分之一），预留与结算没有舍入误差。
+
+**单位。** 成本 = token × 单价。单价全为 1 时成本就是 token 数，各层额度就是 token 额度。API 模型若按"美元 / 百万 token"填，成本的单位是百万分之一美元，
+`task_budget: 600000` 即 0.60 美元。
+
+**本地模型的单价怎么定（方法；脚本还没有写，留给部署的人）。** 在实际使用的服务配置上实测，两个数：
+
+1. 输入单价 ∝ 每个输入 token 占用的显卡秒 = 显卡数 ÷ 预填充吞吐（输入 token / 秒）；
+2. 输出单价 ∝ 每个输出 token 占用的显卡秒 = 显卡数 ÷ 解码吞吐（输出 token / 秒）。
+
+测法：固定一组请求（上下文长度取窗口的一半左右，输出 256 token，并发数取正式运行时的并发数），各跑 3 遍取中位数；预填充吞吐用"只生成 1 个 token"的请求测，
+解码吞吐用总时间减去预填充时间。记录模型、精度、vLLM 版本、显卡布局。几个模型之间用同一把尺（显卡秒 / 百万 token），或都除以执行者的输入单价化成比值。
+测完写进 `prices.yaml`，`source` 写明日期、配置和原始数字。之后不再改。
+
+**各层额度**都以成本计，都是调用前检查的硬上限：`Client.call` 预留"输入 × 输入单价 + 允许的最大输出 × 输出单价"，放不下就把输出上限降到剩余额度买得起的长度，
+连 `min_output_tokens` 都买不起就不调用。配置键：`task_budget`、`session_budget`、`safety_cap`、`sub_max_budget`；命令行 `--batch-budget`。
+
+**子智能体**（`session.SubAgent`；ContextBench 用的是同一个类，经 `cb_sub.Spawner`）：
+
+- 没有折叠、没有记忆文件、不能再开子智能体；命令输出原样进上下文（只按固定长度截断）。
+- 窗口、步数、成本上限是 `tools.spawn(brief, carry, budget, max_steps, window, model)` 的参数，不超过配置的最大值（`sub_max_steps`、`sub_max_window`、`sub_max_budget`）
+  和剩余额度的 `sub_budget_share`。`model` 只能是配置里 `model.subagent_models` 的键，不在表里就拒绝。
+- 每一步之前程序检查：再走一步、之后再做一次收尾调用，三个上限是否都还放得下。有一个放不下，就立刻发收尾要求（`[limit] ...`），
+  这次调用的额度因此总是留着的。给出 `FINAL ANSWER:` 就返回（记下触及的是哪个上限）；没给出就是**交接失败**：返回固定的一句失败说明，已花成本照扣。
+- 账本按次记一行（`event: subagent`）：模型、交代文字长度、结论长度、步数、成本、是否返回、触及的上限。
+- 收尾要求只认 `FINAL ANSWER:` 开头的一行；没有这一行的回复算没给结论。这一点对弱模型是否过严，要等冒烟。
+
+**函数看到的 state 新增**：`prices`、`models`、`cost_used`、`cost_left`、`budget_used_share`、`step_cost`（按当前上下文长度和此前回复的平均长度估的下一步成本）、
+`folds_left`、`handoffs`、`handoffs_left`、`handoffs_failed`、`sub_max_*`。
+
+**执行者的读数**：每条命令输出之后由程序加一行 `[resources: budget N% used | context N% | next step ~C | folds a/b | handoffs a/b]`，在 `observe` 之后写入，函数改不到。
+误差：state 里的数与下一次调用实际扣减只差输出项（|实际回复长度 − 此前平均长度| × 输出单价）；读数另差读数这一行自己的长度（不超过 64 token × 输入单价）和显示的四舍五入。
+
+**统一接口**：本地栈与 ContextBench 用同一组函数 `decide`、`compact`、`remind`、`observe`、`handoff`；`decide` 的 `"give_up"` 只在题目串模式有效。
+本地栈新增了 `remind`（固定实现返回 `None`）。ContextBench 一侧见 `docs/CONTEXTBENCH.md` §27。
+
+**给进化者的接口说明**：`src/survival/interface_doc.py` 的 `text()`，只写机制与规则，数字从配置和价目表读入；`advice_problems()` 检查其中没有"何时该交接或压缩"一类的话。
+本地栈的进化程序仍然没有写。
+
+**"人工先验"对照组**：`configs/lh_arms/human_prior.yaml` + `configs/human_prior/advice.md`。文字由用户提供，现在是空的；空着时这一组拒绝运行。
+
+**进化者**：角色 `evolver`（`configs/site.yaml`），自己的后端和密钥变量（`EVOLVER_BASE_URL`、`EVOLVER_API_KEY`）。密钥只在驱动进程发请求时读出，不写进环境变量，
+所以任何智能体进程都继承不到。
+
+**正对照**：`scripts/positive_control_cost.py`（38 条，不花额度）。
+
+**这一部分还不可靠的地方**
+
+1. 价目表是空的；本地模型的测价脚本没有写。
+2. 单价不同时，同一个策略函数的行为会变（例如按 `cost_left` 的比例给子智能体额度），不同价目表下的结果不能直接比。
+3. 读数里的"下一步成本"让上下文多了一个随价格变化的数字，所以"单价全为 1"与"按 token 记账"的一致性是在调用和额度这一层验证的（逐次调用成本 = token 数、
+   预留 = 输入 + 允许的输出），不是与旧版逐字节比对：旧版没有这一行读数。
+4. 输入的缓存折扣没有计入（规则里只有输入、输出两个单价）。

@@ -69,6 +69,7 @@ started and no workspace code may be run in this project. Section format of rule
 - 进化 e3 起（2026-11-27）：进化者的每次回复原样保存在 `outputs/cb_evo/<名称>/generations/gNN/`；每次总结式压缩计算首次保留率、再总结保留率（只以数字给进化者）。说明见 `docs/CONTEXTBENCH.md` §16、§18。
 - 策略函数（2026-11-28 起，`docs/CONTEXTBENCH.md` §21）：触发、压缩、提醒由 skill 文档里的三个函数决定（`decide`、`compact`、`remind`），程序只调用、记账、检查、兜底。函数在单独的沙盒子进程里运行（智能体用户、无网络、无可读写目录）；语法树白名单、文字规则、输出检查任何一项不过，这次调用退回 π_0。退回用的 π_0 是 `configs/cb_policy_pi0/` 里的固定副本，哈希锁在 `src/survival/cb_policy.py`，不要改；改了 π_0 的函数必须同时重新生成并说明。评分、记账、读数、任务说明与系统提示、沙盒代码不因策略函数而改动（边界指纹：`scripts/cb_boundary_fingerprint.py`）。进化者每代最多改 2 个函数，不合格退回 1 次。回报中"沙盒越界警告"之外另列"策略函数的拒绝与退回"。
 - 正对照：改动这一设置的任何部分后先跑 `uv run python scripts/positive_control_cb.py` 和 `uv run python scripts/positive_control_policy.py`（都不花额度）；改了 `src/survival/agents.py` 或 `src/survival/skills.py` 还要跑 v0.3 的正对照。
+- 统一接口（2026-12-02，`docs/CONTEXTBENCH.md` §27）：skill 文档可再带 `observe`、`handoff` 两个函数，没有时用固定的空实现。`RunConfig.handoff` 默认关，关着时运行与以前逐字一致（黄金回放）；打开时才能启动子智能体，读数多一项"下一步成本"。成本只记录、不设硬上限。π_0 的固定副本现在是五个文件，哈希都锁在 `cb_policy.py`。π_0 文档与 e6 父代里的两个空函数由 `scripts/cb_build_unified.py` 生成，不要手改。
 - 运行：`scripts/cb_run.py`。花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。
 
 ## 本地栈：折叠与交接（2026-12-02 起，分支 `local-handoff`）
@@ -78,7 +79,8 @@ started and no workspace code may be run in this project. Section format of rule
 - 本机相关的值（路径、端口、用户编号、模型服务、slurm）只在 `configs/site.yaml`；代码里不写死，缺了就报错，不猜。仓库里不得出现密钥或代理凭据；模型名在仓库里留空，由用户填。
 - 隔离方式是配置项 `isolation`（`configs/site.yaml`；2026-12-02 用户决定）：`separate_user`（驱动程序是 root，智能体切换到独立的普通用户）、`landlock_seccomp`（没有 root 时：Landlock + 网络拦截 + `no_new_privs` + 带监督进程的系统调用过滤）、`container`（预留，未实现）。没有默认值；未指定或条件不满足时拒绝运行并报错，**不得自动换成别的方式，也不得为了能跑而改配置**。在用户指定 `isolation` 之前，不在新服务器上启动任何智能体运行。
 - 每批运行开始前记录家目录、`~/.ssh`、密封目录的权限与属主作为基准，每次运行结束后比对；有任何变化记为 CRITICAL 并停止后续运行（`PERMISSION_CHANGED.json`）。程序只报告，不把权限改回去；由用户决定。
+- 成本（2026-12-02 用户决定，`docs/LOCAL_STACK.md` §10）：每次模型调用按"输入 token × 输入单价 + 输出 token × 输出单价"记账，没有别的规则；各层额度都以成本计。价目表 `configs/prices.yaml` 由用户确认后才填写，**实验期间不得修改**（改了等于另开一组实验，要另行记录）；仓库里不得自行填价。进化者的调用单独记账，它的密钥只在驱动进程里。"人工先验"对照组的文字（`configs/human_prior/advice.md`）只能由用户提供，不得代写。
 - 额度是硬上限：每次模型调用前按程序自己的计数器预留，放不下就不调用。计数器按所服务模型的分词器，文件在部署时准备好（`scripts/lh_prepare_tokenizer.py`），运行时不联网。
 - 数据集：BrowseComp-Plus 只通过适配层接入（`scripts/bcp_prepare.py`），不重写、不仿造。题目、答案、划分、题目串都在密封目录（`configs/site.yaml` 的 `paths.bcp_sealed`，0700），划分不写进任何文档。检验集在进化期间不运行、不读取；读取检验集必须显式传 `allow_test`，每次读取都记入密封目录的访问记录。`tests/fixtures/bcp_mini` 是自造的测试夹具，不是真实数据。
-- 正对照：改动本地栈的任何部分后先跑 `uv run python scripts/positive_control_local.py`（不花额度）；改了沙盒代码或隔离方式，先跑 `uv run python scripts/positive_control_isolation.py`；改了 `src/survival/policy_ast.py`、`policy_child.py`、`cb_policy.py` 或沙盒代码，还要跑 ContextBench 的两个正对照（含黄金回放）。
+- 正对照：改动本地栈的任何部分后先跑 `uv run python scripts/positive_control_local.py`（不花额度）；改了成本、子智能体、统一接口或进化者输入，再跑 `uv run python scripts/positive_control_cost.py`；改了沙盒代码或隔离方式，先跑 `uv run python scripts/positive_control_isolation.py`；改了 `src/survival/policy_ast.py`、`policy_child.py`、`cb_policy.py` 或沙盒代码，还要跑 ContextBench 的两个正对照（含黄金回放）。
 - 运行：`scripts/lh_run.py`（会话）、`scripts/lh_judge.py`（密封侧评分，单独一个阶段）。用真实模型时都花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。

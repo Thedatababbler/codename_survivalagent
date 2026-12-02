@@ -1,0 +1,17 @@
+# The price list (src/survival/cost.py; user decision 2026-12-02).
+#
+#     cost of a model call = input tokens x input price + output tokens x output price
+#
+# One entry per model: `input`, `output` (numbers with at most four decimals, in the unit named below) and `source`
+# (where the two numbers come from). API models: the official list price. Local models: the measured ratio of
+# compute, by the method of docs/LOCAL_STACK.md section 10.
+#
+# The list is fixed before an experiment starts and is the user's to confirm. Its sha256 goes into every record; a
+# batch or an evolution that finds another hash than the one it started with refuses to go on. Changing a price
+# opens a new experiment and has to be recorded as one.
+#
+# With every price 1 a cost is a token count and every budget is a token budget.
+#
+# EMPTY UNTIL THE USER CONFIRMS IT: a run of a model that has no entry does not start.
+unit: "USD per million tokens (a cost is then in millionths of a dollar)"
+models: {}

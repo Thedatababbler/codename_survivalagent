@@ -54,15 +54,18 @@ class Tools:
     def count_tokens(self, text):
         return self._ask("count_tokens", {"text": text})
 
-    def spawn(self, brief, carry, token_budget, max_steps):
-        """``handoff`` only (the local stack): a sub-agent's result text. The driver refuses it anywhere else."""
-        return self._ask("spawn", {"brief": brief, "carry": carry, "token_budget": token_budget, "max_steps": max_steps})
+    def spawn(self, brief, carry, budget, max_steps, window=0, model=""):
+        """``handoff`` only: a sub-agent's result text. ``budget``: its cost limit; ``max_steps``, ``window``: its
+        step and window limits (0: the configured maximum); ``model``: '' or one of state["models"]["subagent_models"].
+        The driver refuses it anywhere else."""
+        return self._ask("spawn", {"brief": brief, "carry": carry, "budget": budget, "max_steps": max_steps,
+                                   "window": window, "model": model})
 
 
 def call(fn, name, args, ask):
     """Run one function on plain data; returns (value, scratch)."""
     state = args["state"]
-    if name in ("compact", "handoff"):
+    if name in ("compact", "handoff"):                       # remind and decide take the state only
         value = fn(args["messages"], state, Tools(ask))
     elif name == "observe":
         value = fn(args["output"], state)

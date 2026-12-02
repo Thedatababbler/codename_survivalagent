@@ -32,10 +32,11 @@ VERBS = ("search", "open")
 
 
 class ToolEnv:
-    def __init__(self, *, work: Path, role: str, index: Path, capture: Path, k: int = 5, snippet_chars: int = 2000,
+    def __init__(self, *, work: Path, role: str, index: Path | None, capture: Path, k: int = 5, snippet_chars: int = 2000,
                  part_chars: int = 8000, shell: bool = False, timeout: int = 60):
         require_sandbox(f"agent {role}")
-        self.role, self.index, self.capture, self.shell, self.timeout = role, Path(index), Path(capture), bool(shell), int(timeout)
+        # ``index=None``: an environment without the two retrieval commands (the ContextBench sub-agent: a shell only)
+        self.role, self.index, self.capture, self.shell, self.timeout = role, (Path(index) if index else None), Path(capture), bool(shell), int(timeout)
         self.k, self.snippet_chars, self.part_chars = int(k), int(snippet_chars), int(part_chars)
         self.work = Path(work)
         self.ws, self.tools = self.work / "ws", self.work / "tools"
@@ -45,9 +46,9 @@ class ToolEnv:
             shutil.copyfile(TOOLS / f, self.tools / f)
         self.private = Path(tempfile.mkdtemp(prefix=f"lh-{role}-"))
         self.capture.parent.mkdir(parents=True, exist_ok=True)
-        if not self.index.is_file():
+        if self.index is not None and not self.index.is_file():
             raise FileNotFoundError(f"{self.index}: no corpus index")
-        read = SB.system_reads() + [str(SB.ensure_netguard().parent), str(self.tools), str(self.index.parent)]
+        read = SB.system_reads() + [str(SB.ensure_netguard().parent), str(self.tools)] + ([str(self.index.parent)] if self.index else [])
         self.policy = LandlockPolicy(read=read, write=[str(self.ws), str(self.private), *SB.dev_writes()], connect_ports=[],
                                      restrict_net=True, restrict_fs=True, list_dirs=SB.list_only(None))
         self.policy_path = SB.write_policy(self.policy, self.private / "policy.json")
@@ -86,7 +87,7 @@ class ToolEnv:
         cmd = command.strip()
         verb, _, args = cmd.partition(" ")
         t0 = time.time()
-        if verb in VERBS and args.strip():
+        if verb in VERBS and args.strip() and self.index is not None:
             line = self.command_line(verb, args)
         elif self.shell:
             line = cmd

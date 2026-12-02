@@ -2,7 +2,7 @@
 # Experiment sessions. Must run on the node of the serving job (the servers listen on loopback only): it waits for
 # that job's ready file, runs, and cleans up only what it started. A run that is submitted again takes up where it
 # stopped (finished sessions are skipped; the ledger is not counted twice).
-#   sbatch --export=ALL,SERVE_JOB=<serving job id>,RUN_ARGS="--run r1 --arm fold_only --split dev --limit 20 --batch-tokens 5000000" run.sbatch
+#   sbatch --export=ALL,SERVE_JOB=<serving job id>,RUN_ARGS="--run r1 --arm fold_only --split dev --limit 20 --batch-budget 5000000" run.sbatch
 #SBATCH --job-name={{run.job_name}}
 #SBATCH --time={{run.time}}
 #SBATCH --cpus-per-task={{run.cpus_per_task}}

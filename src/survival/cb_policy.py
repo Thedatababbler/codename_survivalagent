@@ -7,6 +7,16 @@ reminder of the ContextBench executor:
     compact(messages, state, tools) -> list                  (memory-compaction)
     remind(state) -> str | None                              (token-reminder)
 
+Since 2026-12-02 the interface is the one of the local stack (``survival.lh.policy``), two more functions:
+
+    observe(output, state) -> output                         (memory-compaction)   a command's output before it enters the context
+    handoff(messages, state, tools) -> list                  (subagent-handoff)    as compact, plus tools.spawn(...)
+
+and ``decide`` may answer "handoff". A skill set that does not carry them runs the fixed ones, which do nothing
+(``observe`` returns the output, ``handoff`` the messages), and a run that does not allow handing off
+(``RunConfig.handoff``) writes a "handoff" of ``decide`` down as a diagnostic. With these two the run is what it
+was before (the golden replay).
+
 The harness only calls them, books what they spend, checks what they return and falls back:
 
 - they run in a process of their own (``survival.policy_child``) behind the sandbox launcher: the agent user, no
@@ -44,9 +54,16 @@ from survival import policy_child as CHILD
 
 ROOT = Path(__file__).resolve().parents[2]
 FUNCTIONS = ("decide", "compact", "remind")
-HOME = {"decide": "memory-compaction", "compact": "memory-compaction", "remind": "token-reminder"}   # the document of each
-ACTIONS = ("none", "remind", "compact")
-FIRED = {"remind": ("token-reminder", "remind"), "compact": ("memory-compaction", "framework_compaction")}
+EXTRA = ("observe", "handoff")      # 2026-12-02: optional in a skill set; absent, the fixed copy (which does nothing) runs
+ALL = FUNCTIONS + EXTRA
+HOME = {"decide": "memory-compaction", "compact": "memory-compaction", "remind": "token-reminder",
+        "observe": "memory-compaction", "handoff": "subagent-handoff"}                              # the document of each
+ACTIONS = ("none", "remind", "compact", "handoff")
+FIRED = {"remind": ("token-reminder", "remind"), "compact": ("memory-compaction", "framework_compaction"),
+         "handoff": ("subagent-handoff", "handoff")}
+EXTRA_METHODS = {"handoff": ("spawn",)}
+SPAWNS_PER_HANDOFF = 2
+RESULT_MARK = "[Sub-agent result]"   # as survival.lh.policy.RESULT_MARK (checked there)
 
 # the fixed copy of pi_0's functions: the fallback of every failed call (user decision 2026-11-28, item 7)
 PI0_DIR = ROOT / "configs" / "cb_policy_pi0"
@@ -54,10 +71,12 @@ PI0_SHA256 = {
     "decide": "9209701f902951eb09440067cb29923f75d2af58a4ad5a076c9cdebf2034bf9f",
     "compact": "70ac90f67c103128144142ae41a1fdb4aef0e57f8a4b38c9c9502a0c29e47c11",
     "remind": "905d32fb64d0ac730a70418f21ce4faede159753ab83e94d9a9dc7acc84ff0de",
+    "observe": "0f7a8fb305aec23c94451b51648bd93b9a480331d845545e02fb3d4916ddaea1",
+    "handoff": "c559eb634835a4b6e9c981e814686128472848102f1ebfbafd6af4c343b769c1",
 }
 
 DECIDES_PER_CALL = 3                # decide is asked at most this often before one model call; each action at most once
-TIMEOUT = {"decide": 10.0, "remind": 10.0, "compact": 30.0}      # seconds, not counting the wait for a summary
+TIMEOUT = {"decide": 10.0, "remind": 10.0, "compact": 30.0, "observe": 10.0, "handoff": 30.0}   # seconds, not counting summaries and sub-agents
 MEMORY_MB = 512
 SUMMARIZE_CALLS = 4                 # per compact
 SUMMARY_SHARE = 0.25                # of the window: the hard limit of one summary's length
@@ -70,6 +89,7 @@ NOTE_MARK = "[Context compacted"
 PLACEHOLDERS = ("ratio", "compressions", "round_tokens")
 PYTHON = str(SITE.get_path("paths.python"))     # configs/site.yaml (2026-12-02)
 TRACE_DIR: Path | None = None       # the positive control's system-call record (section 9.3): one strace file per process
+LH_FAILED = "(the handoff failed: the sub-agent returned no conclusion)"   # as survival.lh.session.FAIL_NOTE (checked there)
 STREAM = "cb_stream"                # as survival.cb_agent.STREAM (not imported: cb_agent imports this module)
 
 
@@ -97,7 +117,7 @@ class Act:
 def pi0_sources() -> dict[str, str]:
     """The fixed copy, verified. Raises ``PolicyError`` when a file is missing or its hash is not the locked one."""
     out = {}
-    for n in FUNCTIONS:
+    for n in ALL:
         f = PI0_DIR / f"{n}.py"
         if not f.is_file():
             raise PolicyError(f"{f}: the fixed copy of pi_0's {n} is missing")
@@ -110,17 +130,17 @@ def pi0_sources() -> dict[str, str]:
 
 
 def functions_of(skills: Any) -> dict[str, str]:
-    """The three functions of a skill set. The two documents that carry functions carry no trigger: ``decide``
-    replaces the header's rules."""
+    """The functions of a skill set: the three it must carry, and ``observe`` / ``handoff`` when it carries them.
+    The documents that carry functions carry no trigger: ``decide`` replaces the header's rules."""
     out, problems = {}, []
-    for n in FUNCTIONS:
+    for n in ALL:
         sk = skills[HOME[n]]
         src = (getattr(sk, "functions", None) or {}).get(n)
-        if not src:
-            problems.append(f"{HOME[n]}: no function `{n}`")
-        else:
+        if src:
             out[n] = src
-    for doc in sorted(set(HOME.values())):
+        elif n in FUNCTIONS:
+            problems.append(f"{HOME[n]}: no function `{n}`")
+    for doc in sorted({HOME[n] for n in out} | {HOME[n] for n in FUNCTIONS}):
         if skills[doc].triggers:
             problems.append(f"{doc}: a document with functions has no triggers (decide replaces them)")
     if problems:
@@ -176,7 +196,7 @@ def function_problems(name: str, source: str, forbidden: set[str] | None = None)
     from survival import cb_evolve as EVO
     from survival.skills import text_problems
 
-    bad = AST.check(source, name)
+    bad = AST.check(source, name, EXTRA_METHODS.get(name, ()))
     if bad:
         return bad
     forbidden = set(EVO.FORBIDDEN if forbidden is None else forbidden)
@@ -205,7 +225,8 @@ def function_problems(name: str, source: str, forbidden: set[str] | None = None)
 # ---------------------------------------------------------------------------------------------- the view, the checks
 
 def is_note(m: dict) -> bool:
-    return m.get("role") == "user" and str(m.get("content") or "").startswith(NOTE_MARK)
+    c = str(m.get("content") or "")
+    return m.get("role") == "user" and (c.startswith(NOTE_MARK) or c.startswith(RESULT_MARK))
 
 
 def view(messages: list[dict]) -> list[dict]:
@@ -481,13 +502,20 @@ class Policy:
 
     def __init__(self, skills: Any, *, instruction: str, run_dir: Path, summarizer: Any = None,
                  kept: list[dict[str, float | None]] | None = None, sandboxed: bool = True,
-                 open_builtins: bool = False, trace: Path | None = None):
-        self.sources = functions_of(skills)
-        problems = [p for n in FUNCTIONS for p in AST.check(self.sources[n], n)]
+                 open_builtins: bool = False, trace: Path | None = None, spawner: Any = None, max_handoffs: int = 0,
+                 figures: Callable[[Any], dict[str, Any]] | None = None):
+        """``spawner``: what runs a sub-agent (``survival.cb_sub.Spawner``); None in a run that does not hand off.
+        ``figures(agent)``: the cost figures of the state (``survival.cb_run``); None in a run without a price list."""
+        self.pi0_sources = pi0_sources()                 # verified against the lock at the start of every run
+        self.sources = {**{n: self.pi0_sources[n] for n in EXTRA}, **functions_of(skills)}
+        problems = [p for n in ALL for p in AST.check(self.sources[n], n, EXTRA_METHODS.get(n, ()))]
         if problems and not open_builtins:
             raise PolicyError("the skill's functions do not pass the syntax check: " + "; ".join(problems[:3]))
-        self.pi0_sources = pi0_sources()                 # verified against the lock at the start of every run
         self.pi0 = CHILD.load(self.pi0_sources)
+        self.spawner, self.max_handoffs, self.figures = spawner, int(max_handoffs), figures
+        self.handoffs = self.handoffs_failed = 0
+        self.diagnostics: list[dict[str, Any]] = []
+        self.observed = [0, 0]                           # tokens of command output before and after ``observe``
         self.instruction, self.run_dir, self.summarizer, self.kept = instruction, Path(run_dir), summarizer, kept
         self.log = self.run_dir / "policy_log.jsonl"
         if trace is None and TRACE_DIR is not None:
@@ -496,7 +524,7 @@ class Policy:
         self.local = None if sandboxed else CHILD.load(self.sources)
         self.scratch: dict[str, Any] = {}                # one per run, empty at its start
         self.pi0_scratch: dict[str, Any] = {}
-        self.calls = {n: 0 for n in FUNCTIONS}
+        self.calls = {n: 0 for n in ALL}
         self.fallbacks: list[dict[str, Any]] = []
         self.summarize_calls = 0
         self.program_compactions = 0
@@ -521,12 +549,18 @@ class Policy:
         used = agent.window.count(agent.messages)
         tr = [t["context"] for t in agent.trace[-6:]]
         since = None if self.last_compaction_call is None else agent.n_calls - self.last_compaction_call
+        lim = agent.ledger.limits.compressions
         return {"context": st["context"], "round_tokens": st["round_tokens"], "window": w, "free_tokens": max(0, w - used),
                 "growth": [round((b - a) / w, 4) for a, b in zip(tr, tr[1:])],
                 "compactions": agent.compactions, "steps_since_compaction": since,
                 "last_kept_first": self.last_pair.get("first"), "last_kept_resummary": self.last_pair.get("resummary"),
                 "just_rolled_back": self.rolled_back, "just_compacted": bool(just_compacted),
                 "step_actions": list(done), "summary_max_tokens": int(SUMMARY_SHARE * w),
+                # 2026-12-02: the counts of the two actions and, in a run with a price list, the cost figures
+                "folds_left": max(0, lim - agent.ledger.compressions), "allow_fold": True,
+                "handoffs": self.handoffs, "handoffs_failed": self.handoffs_failed, "allow_handoff": self.spawner is not None,
+                "handoffs_left": max(0, self.max_handoffs - self.handoffs) if self.spawner is not None else 0,
+                **(self.figures(agent) if self.figures is not None else {}),
                 "scratch": dict(self.scratch if scratch is None else scratch)}
 
     # ------------------------------------------------------------------ one call, with the fallback
@@ -587,6 +621,13 @@ class Policy:
             if a == "none" or a in done:
                 return
             done.append(a)
+            if a == "handoff":
+                why = "" if self.spawner is not None else "handing off is not part of this run"
+                why = why or ("" if self.handoffs < self.max_handoffs else "no handoff left")
+                if why:                                  # written down; nothing is managed in this step
+                    self.diagnostics.append({"call": agent.n_calls, "action": a, "why": why})
+                    self._note({"event": "diagnostic", "action": a, "why": why, "call": agent.n_calls})
+                    return
             skill, action = FIRED[a]
             agent.planner.fired.append({"tick": agent.planner.ticks, "skill": skill, "action": action, "when": "decide",
                                         "mode": "function", "state": dict(self.step_state), "stage": agent.ledger.current})
@@ -594,12 +635,35 @@ class Policy:
 
     # ------------------------------------------------------------------ compact
 
-    def _tools(self, spent: dict[str, Any]) -> Callable[[str, dict], Any]:
+    def _tools(self, spent: dict[str, Any], shown: list[dict] | None = None) -> Callable[[str, dict], Any]:
+        """``shown``: the view of the context, given by ``handoff`` only: with it ``tools.spawn`` exists."""
         from survival import cb_run as RUN
 
         cap = int(SUMMARY_SHARE * CB.usable())
 
+        def spawn(args: dict) -> str:
+            from survival.lh import policy as LH
+
+            if shown is None or self.spawner is None:
+                raise Failure("tool", "spawn: only handoff may start a sub-agent, in a run that allows it")
+            brief, carry, tb, ms, win, model = LH.spawn_args(args)
+            if spent["spawns"] >= SPAWNS_PER_HANDOFF:
+                raise Failure("tool", f"spawn called more than {SPAWNS_PER_HANDOFF} times in one handoff")
+            known: set[str] = set()
+            for v in shown:
+                known |= _lines(v["content"])
+            for x in spent["summaries"]:
+                known |= _lines(x)
+            if any(ln not in known for ln in _lines(brief) | _lines(carry)):
+                raise Failure("tool", "spawn: the brief or the carry holds a line that is neither the context's nor a summarize reply's")
+            spent["spawns"] += 1
+            result = self.spawner(brief, carry, tb, ms, win, model)
+            spent["results"].append(result)
+            return result
+
         def tool(name: str, args: dict) -> Any:
+            if name == "spawn":
+                return spawn(args)
             if name == "count_tokens":
                 spent["counts"] += 1
                 if spent["counts"] > COUNT_CALLS:
@@ -699,6 +763,71 @@ class Policy:
         self.last_compaction_call = agent.n_calls
         return True
 
+    # ------------------------------------------------------------------ observe, handoff (2026-12-02)
+
+    def observe(self, agent: Any, output: str) -> str:
+        """A command's output before it enters the context: pieces of it, in order, optionally joined by the
+        omission mark; anything else falls back to the output as it is. The fixed function returns the output and
+        is not run at all."""
+        from survival import cb_run as RUN
+        from survival.lh import policy as LH
+
+        text = output
+        if self.sources["observe"].strip() != self.pi0_sources["observe"].strip():
+            try:
+                text, reason = LH.check_observe(output, self._run("observe", {"output": output, "state": self.state(agent, [])}))
+                if reason:
+                    raise Failure(reason.split(":")[0], reason)
+            except Failure as f:
+                self._fallback("observe", agent, f.kind, f.text)
+                text = output
+        self.observed[0] += RUN.text_tokens(output)
+        self.observed[1] += RUN.text_tokens(text)
+        return text
+
+    def handoff(self, agent: Any, why: str) -> bool:
+        """The skill's ``handoff`` on the executor's context; True when the context was replaced. What it spent (its
+        summaries, its sub-agents) is charged whatever becomes of its result. A handoff that fails -- a broken rule,
+        a crash, a context rewritten without a sub-agent -- changes nothing, and the program compacts with pi_0's
+        compact instead."""
+        from survival.lh import policy as LH
+
+        shown = view(agent.messages)
+        st = self.state(agent, ["handoff"])
+        spent = {"p": 0, "c": 0, "summaries": [], "counts": 0, "spawns": 0, "results": []}
+        new, failed = None, ""
+        try:
+            out = self._run("handoff", {"messages": shown, "state": st}, self._tools(spent, shown))
+            new, reason = LH.check_rewrite(agent.messages, shown, out, spent["summaries"] + spent["results"], agent.window.window, agent.window.count)
+            if reason:
+                raise Failure(reason.split(":")[0], reason)
+            if new is not None and not spent["spawns"]:
+                raise Failure("no_spawn", "the context was rewritten without a sub-agent")
+        except Failure as f:
+            self._fallback("handoff", agent, f.kind, f.text)
+            new, failed = None, f.kind
+        if spent["p"] or spent["c"]:
+            agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
+        if spent["spawns"]:
+            self.handoffs += 1
+            self.handoffs_failed += sum(1 for r in spent["results"] if LH_FAILED in r) + (spent["spawns"] - len(spent["results"]))
+        if new is None:
+            agent.events.append({"event": "handoff_failed", "call": agent.n_calls, "reason": failed or "unchanged", "subagents": spent["spawns"],
+                                 "ops": agent.source.n_delivered})
+            if failed:
+                self.compact(agent, why="handoff failed", program=True)
+            return False
+        agent.before_rewrite("handoff")
+        agent.messages = new
+        lead = 2
+        while lead < len(new) and is_note(new[lead]):
+            lead += 1
+        agent.window.reset_prefix(lead)
+        agent.events.append({"event": "handoff", "call": agent.n_calls, "why": why, "subagents": spent["spawns"], "ops": agent.source.n_delivered,
+                             "kept_tokens": agent.window.count(new[lead:])})
+        agent.ledger.note("handoff_done", session=agent.name, why=why, subagents=spent["spawns"])
+        return True
+
     # ------------------------------------------------------------------ remind
 
     def remind(self, agent: Any, act: Act) -> str | None:
@@ -733,6 +862,14 @@ class Policy:
         return {"calls": dict(self.calls), "fallbacks": len(self.fallbacks), "fallback_reasons": reasons,
                 "summary_share": {"n": len(sh), "mean": round(sum(sh) / len(sh), 4), "max": max(sh)} if sh else None,
                 "summarize_calls": self.summarize_calls, "process_starts": self.child.starts if self.child is not None else 0}
+
+    def record_new(self) -> dict[str, Any]:
+        """The figures of the two functions of 2026-12-02 (kept apart from ``record``, which the golden replay compares)."""
+        o = self.observed
+        return {"handoffs": self.handoffs, "handoffs_failed": self.handoffs_failed, "handoff_allowed": self.spawner is not None,
+                "max_handoffs": self.max_handoffs, "diagnostics": list(self.diagnostics),
+                "subagents": list(getattr(self.spawner, "subs", []) or []),
+                "observe": {"tokens_before": o[0], "tokens_after": o[1], "ratio": round(o[1] / o[0], 4) if o[0] else None}}
 
 
 def _no_tool(name: str, args: dict) -> Any:

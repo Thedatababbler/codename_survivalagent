@@ -76,6 +76,10 @@ model:
       kind: vllm
       host: 127.0.0.1
       port: 8401
+    evolver_proxy:                         # the evolver's channel: its own address and its own key variable
+      kind: proxy
+      base_url_env: EVOLVER_BASE_URL       # both in .env (never committed); read by the driver only when it calls
+      api_key_env: EVOLVER_API_KEY
   # who talks to what. `model` is empty until the user decides (a run refuses to start with an empty name);
   # `tokenizer`: "tiktoken:<encoding>" or "hf:<directory under paths.tokenizers holding tokenizer.json>".
   roles:
@@ -83,6 +87,13 @@ model:
     subagent: {backend: vllm, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 2048}
     summary:  {backend: vllm, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 2048}
     judge:    {backend: vllm_b, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 1024}
+    # the evolver (user decision 2026-12-02): configured apart from every agent; where it runs on the new server is the user's to decide
+    evolver:  {backend: evolver_proxy, model: "", tokenizer: "", sampling: {}, max_output_tokens: 16000}
+  # the models tools.spawn(model=<key>) may name besides the role `subagent`: {key: {model: ..., tokenizer: ...}} (and
+  # `backend` when it is another one). The user's list; empty: no choice.
+  subagent_models: {}
+  # the price list (src/survival/cost.py); omit the key for configs/prices.yaml
+  # prices_file: configs/prices.yaml
 
 slurm:                                     # scripts/slurm_render.py fills deploy/slurm/*.tmpl from this block
   account: ""

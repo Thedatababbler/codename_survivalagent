@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from survival.lh import bcp as BCP
+from survival import cost as COST
 from survival.lh.backends import Client, OutOfBudget
 from survival.lh.budget import Budget
 
@@ -27,11 +28,11 @@ def verdict(reply: str) -> bool | None:
     return None if not m else m[-1].lower() == "yes"
 
 
-def judge_run(run_dir: Path, ds: BCP.Dataset, client: Client, *, token_cap: int) -> dict[str, Any]:
+def judge_run(run_dir: Path, ds: BCP.Dataset, client: Client, *, token_cap: float) -> dict[str, Any]:
     """Judge every session of a run that has a result and no verdicts yet; returns the run's summary."""
     run_dir = Path(run_dir)
     prompt = BCP.judge_prompt(ds)
-    budget = Budget("judge", token_cap)
+    budget = Budget("judge", COST.units(token_cap, "the judge's cap"))       # in cost (the judge's prices), as every budget
     role = client.role("judge")
     for res_file in sorted(run_dir.glob("*/result.json")):
         out = res_file.with_name("judged.json")
@@ -48,7 +49,7 @@ def judge_run(run_dir: Path, ds: BCP.Dataset, client: Client, *, token_cap: int)
                 try:
                     reply, _, _ = client.call("judge", [{"role": "user", "content": text}], budget, meta={"session": res_file.parent.name})
                 except OutOfBudget:
-                    raise RuntimeError("the judge's token cap is used up; raise it and run the stage again") from None
+                    raise RuntimeError("the judge's cap is used up; raise it and run the stage again") from None
                 v = verdict(reply)
                 row.update(correct=bool(v), judged=True, unparsed=v is None)
             rows.append(row)
@@ -95,6 +96,7 @@ def summarize(run_dir: Path, ds: BCP.Dataset | None = None) -> dict[str, Any]:
                                         "mean_cumulative_budget_share": rate(v["cumulative_share"], v["n"])} for k, v in sorted(by_pos.items())},
                "by_stratum": {k: {"n": int(v["n"]), "accuracy": rate(v["correct"], v["n"]), "unanswered_rate": rate(v["unanswered"], v["n"])}
                               for k, v in sorted(by_stratum.items())},
+               "mean_cost": round(sum(r[0]["cost"]["session"] for r in sessions) / len(sessions), 4) if sessions else None,
                "mean_tokens": mean("session"), "mean_subagent_tokens": mean("subagents"), "mean_folds": mean("folds"),
                "mean_handoffs": mean("handoffs"), "mean_truncations": mean("truncations")}
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")

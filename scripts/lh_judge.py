@@ -29,7 +29,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)
     ap.add_argument("--arm", required=True)
-    ap.add_argument("--token-cap", type=int, required=True)
+    ap.add_argument("--token-cap", type=float, required=True)
     ap.add_argument("--sealed")
     ap.add_argument("--corpus")
     a = ap.parse_args()

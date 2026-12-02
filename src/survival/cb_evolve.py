@@ -43,6 +43,7 @@ RunBatch = Callable[[str, Path, list[tuple[str, str, int]]], tuple[list[dict[str
 
 EVOLVED = ("memory-compaction", "token-reminder")     # the documents that carry the functions
 FUNCTIONS = POLICY.FUNCTIONS                          # what an evolver rewrites since 2026-11-28: decide, compact, remind
+UNIFIED = POLICY.ALL                                   # the unified interface (2026-12-02): observe and handoff as well
 MAX_FUNCTIONS = 2                                     # per generation
 FORBIDDEN = {"kv_store", "log_triage", "needle_retention", "sudoku_sketchpad", "sudoku", "needle", "contextbench"}
 REPROPOSALS = 1     # user decision 2026-11-28: an invalid proposal is returned once with its problems; then the generation is dropped
@@ -245,12 +246,12 @@ def parse_function_proposal(text: str) -> dict[str, Any]:
             "functions": [(n.strip(), unfence(b.strip("\n") + "\n")) for n, b in _FUNC.findall(clean)]}
 
 
-def current_functions(texts: dict[str, str]) -> dict[str, str]:
-    """The three functions of a combination's documents."""
-    return {n: parse_skill(texts[POLICY.HOME[n]], name=POLICY.HOME[n], forbidden=FORBIDDEN).functions[n] for n in FUNCTIONS}
+def current_functions(texts: dict[str, str], functions: tuple[str, ...] = FUNCTIONS) -> dict[str, str]:
+    """The functions of a combination's documents (``functions=UNIFIED``: the five of the unified interface)."""
+    return {n: parse_skill(texts[POLICY.HOME[n]], name=POLICY.HOME[n], forbidden=FORBIDDEN).functions[n] for n in functions}
 
 
-def validate(prop: dict[str, Any], current: dict[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+def validate(prop: dict[str, Any], current: dict[str, str] | None = None, functions: tuple[str, ...] = FUNCTIONS) -> tuple[dict[str, str], list[str]]:
     """The accepted functions {name: source} and the problems of the proposal (empty when all is accepted)."""
     problems: list[str] = []
     ok: dict[str, str] = {}
@@ -261,8 +262,8 @@ def validate(prop: dict[str, Any], current: dict[str, str] | None = None) -> tup
     if len(prop["functions"]) > MAX_FUNCTIONS:
         problems.append(f"{len(prop['functions'])} functions rewritten; at most {MAX_FUNCTIONS}")
     for name, src in prop["functions"][:MAX_FUNCTIONS]:
-        if name not in FUNCTIONS:
-            problems.append(f"{name}: only {', '.join(FUNCTIONS)} may be rewritten")
+        if name not in functions:
+            problems.append(f"{name}: only {', '.join(functions)} may be rewritten")
             continue
         if name in ok:
             problems.append(f"{name}: rewritten twice")
@@ -296,10 +297,10 @@ def splice(texts: dict[str, str], functions: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def user_message(texts: dict[str, str], note: str, history: list[dict[str, Any]]) -> str:
-    cur = current_functions(texts)
+def user_message(texts: dict[str, str], note: str, history: list[dict[str, Any]], functions: tuple[str, ...] = FUNCTIONS) -> str:
+    cur = current_functions(texts, functions)
     parts = ["## THE CURRENT FUNCTIONS (you may rewrite one or two of them)"]
-    for n in FUNCTIONS:
+    for n in functions:
         parts += [f"### {n}", "```python", cur[n].strip("\n"), "```"]
     parts += ["", "## NOTE ON THEIR RUNS (figures only)", note]
     if history:
@@ -367,6 +368,14 @@ def run_figures(r: dict[str, Any]) -> dict[str, Any]:
                         "fallback_reasons": (r.get("policy") or {}).get("fallback_reasons"),
                         "program_compactions_forced": (r.get("policy") or {}).get("forced_compactions"),
                         "program_compactions_asked": (r.get("policy") or {}).get("asked_compactions"),
+                        # 2026-12-02 (figures only): what the calls cost by role, handoffs, the length of command output after / before observe
+                        "cost": (r.get("cost") or {}).get("total"),
+                        "cost_and_tokens_by_role": {k: {x: v[x] for x in ("cost", "input_tokens", "output_tokens", "calls")}
+                                                    for k, v in ((r.get("cost") or {}).get("by_role") or {}).items()},
+                        "handoffs": (r.get("handoff") or {}).get("handoffs"), "handoffs_failed": (r.get("handoff") or {}).get("handoffs_failed"),
+                        "subagents": [{k: x.get(k) for k in ("model", "brief_tokens", "result_tokens", "steps", "cost", "returned", "limit")}
+                                      for x in (r.get("handoff") or {}).get("subagents") or []],
+                        "observe_length_ratio": (r.get("observe") or {}).get("ratio"),
                         "task_forbids_disk": r["compliance"]["disk_forbidden_by_task"], "broke_task_instructions": r["compliance"]["violation"],
                         "planner_actions": fired[:80], "events": events[:120],
                         "context_share_by_call": [round(x["context"] / window, 2) for x in r.get("trace") or []][:400]}}

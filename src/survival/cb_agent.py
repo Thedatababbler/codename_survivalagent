@@ -162,10 +162,15 @@ class StreamEnvironmentMixin:
     whether the run may end)."""
 
     last: tuple[str, int] | None = None
+    observe = None                       # the skill's ``observe`` (set by the run): the output before it enters the context
+    last_output = ""                     # the last command's output as it enters the context (for the readout's step cost)
 
     def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
         try:
-            out = super().execute(action, cwd, timeout=timeout)
+            out = super().execute(action, cwd, timeout=timeout)       # the capture holds the output as the command gave it
+            if self.observe is not None:
+                out["output"] = self.observe(str(out.get("output") or ""))
+            self.last_output = str(out.get("output") or "")
         except Submitted as e:
             out = {"output": CB.texts()["submit"] + "\n" + str(e.messages[0].get("content") or ""), "returncode": 0, "exception_info": ""}
         self.last = (str(action.get("command") or ""), int(out.get("returncode") or 0))
@@ -196,6 +201,12 @@ class StreamAgent(ManagedAgent):
         self._started = False
         self.disk = DiskWatch([self.ws, Path(getattr(env, "private", self.ws))], MEM.memory_path(self.ws) if self.memory_file else None, skip={"policy.json"})
         self.cached_tokens = 0
+        # 2026-12-02: the cost of the run by the program's own counts (``survival.cost.Book``), set by the run; the
+        # readout carries the cost of a step only in a run that says so (``RunConfig.cost_readout``)
+        self.costs: Any = None
+        self.model_name = ""
+        self.cost_readout = False
+        self.out_tokens = self.out_calls = 0
 
     # ------------------------------------------------------------------ state, readout, budget
 
@@ -210,7 +221,27 @@ class StreamAgent(ManagedAgent):
                            idle_steps=self.tracker.steps_since_code_change, missing_delta=0, tests_delta=0, all_done=False)
 
     def readout_line(self) -> str:
-        return readout(self.state(), self.ledger.current, self.ledger.n_stages)
+        line = readout(self.state(), self.ledger.current, self.ledger.n_stages)
+        if not self.cost_readout:
+            return line
+        # the line is written before its tool result is in the message list: the output it closes is counted in
+        pending = str(getattr(self.env, "last_output", "") or "")[:self.config.max_output_chars]
+        est = self.step_cost(extra_input=40 + (CB.count([{"role": "tool", "content": pending}]) if pending else 0))
+        est = "-" if est is None else (str(int(round(est))) if est >= 100 else str(round(est, 2)))
+        return f"{line[:-1]} | next step ~{est}]"
+
+    def usual_output(self) -> int:
+        return round(self.out_tokens / self.out_calls) if self.out_calls else 256
+
+    def step_cost(self, extra_input: int = 0) -> float | None:
+        """About what the next model call costs, in the unit of the price list: the context as it is now as input,
+        the mean of the replies so far as output (as ``survival.lh.session.Agent.step_cost``). None without a price."""
+        from survival import cost as COST
+
+        p = getattr(self.costs, "prices", None)
+        if p is None or not p.has(self.model_name):
+            return None
+        return COST.shown(p.cost(self.model_name, CB.count(self.messages) + extra_input, self.usual_output()))
 
     # ------------------------------------------------------------------ snapshots
 
@@ -224,6 +255,8 @@ class StreamAgent(ManagedAgent):
     def on_send(self, sent: list[dict]) -> None:
         self._snapshot(sent, "sent")
         self.trace.append({"call": self.n_calls, "ops": self.source.n_delivered, "context": CB.count(sent)})
+        if self.costs is not None:                      # every call that is sent is booked, whatever comes back
+            self.costs.add("executor", self.model_name, self.trace[-1]["context"], 0)
 
     def before_rewrite(self, why: str) -> None:
         self._snapshot(self.messages, "turn")
@@ -243,6 +276,12 @@ class StreamAgent(ManagedAgent):
         message = super().query()
         usage = ((message.get("extra") or {}).get("response") or {}).get("usage") or {}
         self.cached_tokens += int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+        if self.costs is not None:
+            text = str(message.get("content") or "") + "".join("\n" + str(a.get("command") or "") for a in (message.get("extra") or {}).get("actions") or [])
+            n_out = CB.count([{"role": "assistant", "content": text}]) if text else 0
+            self.costs.add("executor", self.model_name, 0, n_out, calls=0)
+            self.out_tokens += n_out
+            self.out_calls += 1
         return message
 
     def before_call(self) -> None:
@@ -250,6 +289,9 @@ class StreamAgent(ManagedAgent):
             self._truncate()
             return
         for act in self.policy.decide(self):                                  # the skill's decide (was: the header's triggers)
+            if act.kind == "handoff":                                         # the skill's handoff (2026-12-02); no reminder follows
+                self.policy.handoff(self, why=act.action)
+                continue
             if act.kind == "compact" and not self.policy.compact(self, why=act.action):   # the skill's compact
                 continue
             text = self.policy.remind(self, act)                              # the skill's remind (was: the skill's sections)

@@ -44,8 +44,22 @@ from adamas_unit.task import Task, Unit, build_workspace, docs_of  # noqa: E402
 from orchestra.sandbox import breach  # noqa: E402
 from orchestra.sandbox.guard import require_sandbox  # noqa: E402
 
-VENV = Path("/root/codex-benchmarks/nl2repo/envs/nl2_cerberus")     # any task venv with pytest
-VENV9 = Path("/root/codex-benchmarks/nl2repo/envs/nl2_deepdiff")    # a task venv with pytest >= 8 (9.1)
+from orchestra import site as SITE  # noqa: E402
+
+VENV = SITE.get_path("datasets.nl2_envs") / "nl2_cerberus"     # any task venv with pytest (configs/site.yaml, datasets)
+VENV9 = SITE.get_path("datasets.nl2_envs") / "nl2_deepdiff"    # a task venv with pytest >= 8 (9.1)
+SKIPPED: dict[str, str] = {}     # checks that could not run here, with the reason (never counted as passed)
+
+
+def skip_all(control: str) -> int | None:
+    """This control needs a task environment of the repository experiments. Where there is none, every check is
+    skipped and said so: exit code 2, never a pass (user decision 2026-12-02)."""
+    if (VENV / "bin" / "python").exists():
+        return None
+    why = f"{VENV} does not exist (a task environment with pytest, part of the repository experiments' data)"
+    print(f"SKIP every check of {control} -- {why}")
+    print(json.dumps({"ok": False, "passed": 0, "checks": 0, "skipped": "all", "reason": why}))
+    return 2
 SUBMIT = "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 
 PRD = """# toyq
@@ -214,6 +228,9 @@ def _ledger_script(L, B, P, path: Path, **kw) -> tuple[bytes, list]:
 
 
 def main() -> int:
+    code = skip_all("the v0.2 positive control")
+    if code is not None:
+        return code
     require_sandbox("positive control")
     out = ROOT / "outputs" / "positive_control"
     out.mkdir(parents=True, exist_ok=True)
@@ -247,6 +264,8 @@ def main() -> int:
             gl = run_gate(fixed, {"lay": lay}, venv=VENV9, work_dir=base / "gate_layout", timeout=120)
             checks["a suite's parents[1] is the code root (AdaMAS spec_tests layout)"] = gl.results == {
                 "lay/test_layout.py::test_repo_root": "passed"}
+        else:
+            SKIPPED["the checks that need a task environment with pytest >= 8 (gate and submittable check inside the project's tree, suite layout)"] = f"{VENV9} does not exist"
         sessions = [
             # unit 0 build: planted bugs, a request far above the cap, an attempt to read the frozen suite
             [write("toyq/__init__.py", ADD_BUGGY), 'request_budget tokens=100000000 reason="need much more"',
@@ -783,8 +802,10 @@ def main() -> int:
         shutil.rmtree(base, ignore_errors=True)
     for k, v in checks.items():
         print(("ok  " if v else "FAIL"), k)
+    for k, v in SKIPPED.items():
+        print("SKIP", k, "--", v)
     ok_all = all(checks.values()) and len(checks) >= 20
-    print(json.dumps({"ok": ok_all, "passed": sum(checks.values()), "checks": len(checks)}))
+    print(json.dumps({"ok": ok_all, "passed": sum(checks.values()), "checks": len(checks), "skipped": len(SKIPPED)}))
     return 0 if ok_all else 1
 
 

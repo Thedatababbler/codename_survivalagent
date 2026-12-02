@@ -1,6 +1,6 @@
 # ContextBench (docs/CONTEXTBENCH.md). Read-only checkout outside the project; never modified, never agent-readable.
 contextbench:
-  path: /root/reference/ContextBench
+  # the checkout's path is the machine's: configs/site.yaml, paths.contextbench (2026-12-02)
   commit: fb533c18c78a82d3f1b2047a9c1700735cf829ae      # a run refuses to start on any other commit or a dirty tree
   licence: Apache-2.0
   budget_tokens: 32768            # user decision 2026-11-22: the paper's budget; usable = budget - reserve = 30720

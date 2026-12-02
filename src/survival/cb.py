@@ -38,7 +38,9 @@ def config() -> dict[str, Any]:
 
 
 def checkout() -> Path:
-    return Path(config()["path"])
+    from orchestra import site as SITE
+
+    return SITE.get_path("paths.contextbench")
 
 
 def ensure() -> None:
@@ -47,7 +49,7 @@ def ensure() -> None:
     if _READY:
         return
     cfg = config()
-    path = Path(cfg["path"])
+    path = checkout()
     if not (path / "contextbench" / "__init__.py").is_file():
         raise ContextBenchError(f"{path}: no ContextBench checkout")
     git = ["git", "-c", f"safe.directory={path}", "-C", str(path)]

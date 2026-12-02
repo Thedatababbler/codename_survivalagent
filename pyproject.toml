@@ -1,23 +1,33 @@
 [project]
-name = "adamas-unit"
-version = "0.0.1"
-description = "AdaMAS-unit: unit-chain multi-stage code generation under a repo-wide budget ledger, with an evolvable budget planner"
+name = "survival"
+version = "0.4.0"
+description = "survival: context policies for agents under a token budget (ContextBench setting; local stack with folding and handing off); with the frozen AdaMAS-unit v0.2 / v0.3 code it grew from"
 requires-python = ">=3.11,<3.12"
+# every package the code imports directly is named here with an exact version (user decision 2026-12-02);
+# uv.lock pins everything below them
 dependencies = [
-    "pyyaml>=6",
+    "pyyaml==6.0.3",
     "mini-swe-agent==2.4.6",
-    "mcp>=2.3.0",
+    "mcp==2.3.0",
+    "litellm==1.108.0",
+    "tiktoken==0.14.0",
+    "tokenizers==0.23.3",
+    "pydantic==2.14.2",
 ]
 
+[project.optional-dependencies]
+bcp = ["pyarrow==26.0.1"]                       # reading the upstream's parquet files (scripts/bcp_prepare.py)
+reports = ["matplotlib==3.10.0", "reportlab==4.2.5"]   # scripts/reports (the 2026-11-12 PDF report)
+
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest==9.2.0"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/orchestra", "src/adamas_unit"]
+packages = ["src/orchestra", "src/adamas_unit", "src/survival"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

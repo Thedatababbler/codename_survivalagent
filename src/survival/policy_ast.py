@@ -11,7 +11,9 @@ import ast
 
 from survival.policy_child import SAFE_BUILTINS
 
-SIGNATURES = {"decide": ("state",), "compact": ("messages", "state", "tools"), "remind": ("state",)}
+SIGNATURES = {"decide": ("state",), "compact": ("messages", "state", "tools"), "remind": ("state",),
+              # the local stack (survival.lh.policy, 2026-12-02); the ContextBench setting knows the first three only
+              "handoff": ("messages", "state", "tools"), "observe": ("output", "state")}
 MAX_CHARS = 12_000
 INT_MAX = 100                       # as in a skill's header: larger integers are absolute amounts
 FLOAT_MAX = 100.0
@@ -52,7 +54,7 @@ def _bound(tree: ast.AST) -> set[str]:
     return out
 
 
-def check(source: str, name: str) -> list[str]:
+def check(source: str, name: str, extra_methods: tuple[str, ...] = ()) -> list[str]:
     if name not in SIGNATURES:
         return [f"{name!r} is not one of the functions ({', '.join(SIGNATURES)})"]
     if len(source) > MAX_CHARS:
@@ -96,7 +98,7 @@ def check(source: str, name: str) -> list[str]:
             if "__" in n.arg or n.arg in FORBIDDEN_NAMES or n.arg in SAFE_BUILTINS:
                 say(n, f"the parameter name {n.arg!r} is not allowed")
         elif isinstance(n, ast.Attribute):
-            if n.attr not in METHODS:
+            if n.attr not in METHODS and n.attr not in extra_methods:
                 say(n, f".{n.attr} is not an allowed method")
             elif not isinstance(n.ctx, ast.Load):
                 say(n, "attributes may not be assigned")

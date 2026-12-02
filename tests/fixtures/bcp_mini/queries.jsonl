@@ -1,0 +1,10 @@
+{"query_id": "fxq01", "query": "What is the code word of the Alder observatory?", "answer": "amber", "stratum": "one_hop"}
+{"query_id": "fxq02", "query": "What is the code word of the Birch observatory?", "answer": "basalt", "stratum": "one_hop"}
+{"query_id": "fxq03", "query": "What is the code word of the Cedar observatory?", "answer": "cobalt", "stratum": "one_hop"}
+{"query_id": "fxq04", "query": "What is the code word of the Dogwood observatory?", "answer": "dune", "stratum": "one_hop"}
+{"query_id": "fxq05", "query": "What is the code word of the Elm observatory?", "answer": "ember", "stratum": "one_hop"}
+{"query_id": "fxq06", "query": "What is the code word of the observatory that the Fir observatory is twinned with?", "answer": "krill", "stratum": "two_hop"}
+{"query_id": "fxq07", "query": "What is the code word of the observatory that the Ginkgo observatory is twinned with?", "answer": "lichen", "stratum": "two_hop"}
+{"query_id": "fxq08", "query": "What is the code word of the observatory that the Hazel observatory is twinned with?", "answer": "amber", "stratum": "two_hop"}
+{"query_id": "fxq09", "query": "What is the code word of the observatory that the Ivy observatory is twinned with?", "answer": "basalt", "stratum": "two_hop"}
+{"query_id": "fxq10", "query": "What is the code word of the observatory that the Juniper observatory is twinned with?", "answer": "cobalt", "stratum": "two_hop"}

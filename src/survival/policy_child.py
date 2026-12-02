@@ -54,12 +54,18 @@ class Tools:
     def count_tokens(self, text):
         return self._ask("count_tokens", {"text": text})
 
+    def spawn(self, brief, carry, token_budget, max_steps):
+        """``handoff`` only (the local stack): a sub-agent's result text. The driver refuses it anywhere else."""
+        return self._ask("spawn", {"brief": brief, "carry": carry, "token_budget": token_budget, "max_steps": max_steps})
+
 
 def call(fn, name, args, ask):
     """Run one function on plain data; returns (value, scratch)."""
     state = args["state"]
-    if name == "compact":
+    if name in ("compact", "handoff"):
         value = fn(args["messages"], state, Tools(ask))
+    elif name == "observe":
+        value = fn(args["output"], state)
     else:
         value = fn(state)
     return value, state.get("scratch")

@@ -1,0 +1,30 @@
+#!/bin/bash
+# Scoring, a stage of its own: when two GPUs do not hold executor and judge together, finish the sessions first
+# (their outputs are on disk), end the serving job by its job id, and submit this one. It serves the judge model on
+# loopback, waits for it to be healthy, scores, and stops the server it started.
+#   sbatch --export=ALL,JUDGE_ARGS="--run r1 --arm fold_only --token-cap 3000000" judge.sbatch
+#SBATCH --job-name={{judge.job_name}}
+#SBATCH --time={{judge.time}}
+#SBATCH --gres=gpu:{{judge.gpus}}
+#SBATCH --cpus-per-task={{judge.cpus_per_task}}
+#SBATCH --mem={{judge.mem}}
+{{sbatch_common}}
+#SBATCH --output={{log_dir}}/%x-%j.out
+set -euo pipefail
+{{env_setup}}
+cd {{repo}}
+: "${JUDGE_ARGS:?give the arguments of scripts/lh_judge.py (JUDGE_ARGS)}"
+STATE={{state_dir}}/judge-${SLURM_JOB_ID}
+mkdir -p "$STATE"
+vllm serve "{{judge_model}}" --host 127.0.0.1 --port {{judge_port}} --served-model-name "{{judge_model}}" \
+    --tensor-parallel-size {{judge.gpus}} --gpu-memory-utilization {{serve.gpu_mem_fraction}} {{serve.extra_args}} > "$STATE/judge.log" 2>&1 &
+SRV=$!
+echo "$SRV" > "$STATE/judge.pid"
+trap 'kill "$SRV" 2>/dev/null || true; wait "$SRV" 2>/dev/null || true' EXIT
+deadline=$(( $(date +%s) + {{serve.health_timeout_seconds}} ))
+until curl -sf --noproxy '*' "http://127.0.0.1:{{judge_port}}/health" > /dev/null; do
+  kill -0 "$SRV" 2>/dev/null || { echo "the judge server ended before it was healthy; see $STATE/judge.log"; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "not healthy after {{serve.health_timeout_seconds}} s; giving up"; exit 1; }
+  sleep 10
+done
+uv run python scripts/lh_judge.py $JUDGE_ARGS

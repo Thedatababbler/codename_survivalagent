@@ -42,11 +42,16 @@ def _verify(policy: Policy) -> str:
 
 
 def _drop_root(policy: Policy) -> str:
-    """Become the ordinary agent user for good; '' when done (or when already not root), else why not. Sealed
-    held-out scoring is file-confined too since 2026-11-19 and becomes the scoring user the same way."""
-    if not policy.restrict_fs or os.geteuid() != 0:
+    """Become the ordinary agent user for good; '' when done, else why not. Sealed held-out scoring is
+    file-confined too since 2026-11-19 and becomes the scoring user the same way. A launcher that is not root cannot
+    switch to an independent user: it refuses (user decision 2026-12-02; before, this case was passed over in
+    silence and the command ran as the driver's own user)."""
+    if not policy.restrict_fs:
         os.environ.pop("ADAMAS_SANDBOX_UID", None)
         return ""
+    if os.geteuid() != 0:
+        os.environ.pop("ADAMAS_SANDBOX_UID", None)
+        return "not root: cannot switch to the independent agent user"
     try:
         uid = int(os.environ.pop("ADAMAS_SANDBOX_UID", "0"))
     except ValueError:
@@ -71,6 +76,33 @@ def _drop_root(policy: Policy) -> str:
     return ""
 
 
+def _run_filtered(policy: Policy, cmd: list[str], denials: str) -> int:
+    """Isolation ``landlock_seccomp``: the driver is an ordinary user and the command stays that user. A child
+    becomes a session of its own, takes the Landlock rules, ``no_new_privs`` and the system-call filter, and
+    executes the command; this process stays outside as the filter's supervisor (``orchestra.sandbox.seccomp``)."""
+    if os.geteuid() == 0:
+        print("adamas-sandbox: refusing to run: landlock_seccomp is for a driver that is an ordinary user; as root, "
+              "use separate_user", file=sys.stderr)
+        return 126
+    if not policy.restrict_fs or not policy.restrict_net:
+        print("adamas-sandbox: refusing to run: landlock_seccomp needs both the file and the network rules", file=sys.stderr)
+        return 126
+    from orchestra.sandbox import seccomp
+
+    os.environ.pop("ADAMAS_SANDBOX_UID", None)
+    orig = os.environ.pop("ADAMAS_SANDBOX_ORIG_PYTHONPATH", None)
+    if orig is not None:
+        if orig:
+            os.environ["PYTHONPATH"] = orig
+        else:
+            os.environ.pop("PYTHONPATH", None)
+
+    def confine() -> str:
+        apply(policy)
+        return _verify(policy)
+    return seccomp.run(cmd, confine, denials, set(policy.connect_ports))
+
+
 def main(argv: list[str]) -> int:
     if "--" not in argv or argv[:1] != ["--policy"]:
         print("usage: python -m orchestra.sandbox.exec --policy <file> -- <command...>", file=sys.stderr)
@@ -79,6 +111,15 @@ def main(argv: list[str]) -> int:
     cmd = argv[argv.index("--") + 1:]
     with open(policy_path, encoding="utf-8") as fh:
         policy = Policy.from_dict(json.load(fh))
+    # the isolation mode is the driver's configuration, handed over in the environment; none given, or one this
+    # launcher does not know, is refused: there is no default and no falling back (user decision 2026-12-02)
+    mode = os.environ.pop("ADAMAS_SANDBOX_ISOLATION", "")
+    denials = os.environ.pop("ADAMAS_SANDBOX_DENIALS", "") or policy_path + ".denials.jsonl"
+    if mode == "landlock_seccomp":
+        return _run_filtered(policy, cmd, denials)
+    if mode != "separate_user":
+        print(f"adamas-sandbox: refusing to run: no usable isolation mode was given ({mode or 'none'})", file=sys.stderr)
+        return 126
     apply(policy)
     why = _verify(policy)
     if why:
@@ -86,7 +127,7 @@ def main(argv: list[str]) -> int:
         return 126
     why = _drop_root(policy)
     if why:
-        print(f"adamas-sandbox: refusing to run as root: {why}", file=sys.stderr)
+        print(f"adamas-sandbox: refusing to run without an independent agent user: {why}", file=sys.stderr)
         return 126
     # the launcher's own import path is not the confined command's
     orig = os.environ.pop("ADAMAS_SANDBOX_ORIG_PYTHONPATH", None)

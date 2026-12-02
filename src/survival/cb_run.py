@@ -41,7 +41,8 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLES = ROOT / "configs" / "roles_cb"
 OUT = ROOT / "outputs" / "cb"
 CONTEXT_SKILLS = ("memory-compaction", "token-reminder", "subagent-handoff")
-KEEP_SECTION = "What to keep when compacting"   # memory-compaction: the summary call's instruction
+KEEP_SECTION = "What to keep when compacting"   # the name the wording rules still use for a summary instruction (the
+                                               # section itself is gone: the instruction is a text of `compact`, 2026-11-28)
 DISK_FORBIDDEN = ("needle_retention", "sudoku_sketchpad")   # their instructions say: do not write to disk
 
 # how a session that the stream did not end is recorded in ContextBench's terms
@@ -84,15 +85,6 @@ def system_text(arm: str, skills: SkillSet | None, family: str = "") -> str:
     return (role("system").replace("{{management_text}}", role("management_none" if arm == "none" else
                                                                "management_skills" if has_memory_file(family, arm) else "management_skills_nomem"))
             .replace("{{readout_guidance}}", guide).replace("{{marker_paragraph}}", "\n" + CB.marker_paragraph()))
-
-
-def summary_instruction(skills: SkillSet) -> str:
-    """The instruction of the summary call: the section ``KEEP_SECTION`` of memory-compaction (user decision
-    2026-11-26). pi_0's section is the text of ``configs/roles_cb/summary.md``, which was the instruction before."""
-    text = skills["memory-compaction"].section(KEEP_SECTION)
-    if not text:
-        raise ValueError(f"memory-compaction has no section '## {KEEP_SECTION}': the summary call would have no instruction")
-    return text
 
 
 RECORD_HEAD = ("Below, between the lines RECORD BEGIN and RECORD END, is the record of a conversation that you are to "

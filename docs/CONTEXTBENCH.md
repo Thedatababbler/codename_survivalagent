@@ -456,7 +456,7 @@ How to tell it worked: After a compaction `context` drops well below the trigger
 
 ### 14.1 补跑与新的接受标准（用户决定 2026-11-26）
 
-- 进化档位：保留关键行 K4-C24；K8-C48 留作步骤 E 的更高压力检验。不再读额度百分点，只按 token 上限控制。
+- 进化档位：保留关键行 K4-C24；K8-C48 当时留作步骤 E 的更高压力检验（**已改**：2026-11-30 起检验专用档位是 K8-C60，K8-C48 已被探测用过，见 §24）。不再读额度百分点，只按 token 上限控制。
 - π_0 在 K4-C24 的种子 1002、1003 上各补跑 1 次：0.250、0.375（0 WARNING，0 CRITICAL）。π_0 按种子的均值：
   1001：0.333（0.208 / 0.375 / 0.417）；1002：0.3125（0.375 / 0.250）；1003：0.479（0.583 / 0.375）；总均值 0.375。
 - 接受标准（`configs/cb_evolution_e2.json`；`cb_select.better_paired`、`CBEvolution.ensure_runs` 的 `reps`）：
@@ -714,8 +714,9 @@ g03 均值 ≥ 0.85，且不低于 π_0 均值减 ε：视为不退步。两个�
 `verbatim_capped` 的描述（正对照检查）；选择任务仍是 K4-C24，评估方式、种子、接受标准与 e4 相同（`configs/cb_evolution_e5.json`）；
 一批运行里退回 π_0 的调用超过 20% 就停止。
 
-**正对照。** `scripts/positive_control_policy.py`（23 条：固定副本、对抗用例与正常用例、全部失败的运行等于 π_0 的运行、逐字一致、
-子进程系统调用记录）；`scripts/positive_control_cb.py` 现为 75 条（去掉了三种衔接方式的 4 条，其内容由逐字一致覆盖）。
+**正对照。** `scripts/positive_control_policy.py`（当时 23 条；现在 24 条，含 11-30 加的人工指示对照组一项，不含黄金回放时 19 条：固定副本、对抗用例与正常用例、全部失败的运行等于 π_0 的运行、逐字一致、
+子进程系统调用记录）；`scripts/positive_control_cb.py` 当时为 75 条（去掉了三种衔接方式的 4 条，其内容由逐字一致覆盖）；现在 76 条（11-29 加了“被外部原因打断的一批运行可续跑”）。
+`memory-compaction` 文档里原来的 `## What to keep when compacting` 一节从这时起不再存在：总结指示是 `compact` 函数里的文字；读这一节的函数 `cb_run.summary_instruction` 已无调用，2026-12-02 删除。
 边界指纹：`scripts/cb_boundary_fingerprint.py`。
 
 ## 22. π_0 基线在新代码路径上重跑（2026-11-29，用户决定）
@@ -780,7 +781,7 @@ g03 均值 ≥ 0.85，且不低于 π_0 均值减 ε：视为不退步。两个�
   e3/e4 的相关内容（正对照检查）。
 - 代价：g06 比 π_0 多用约 5%（保留关键行）和约 20%（存取键值）；存取键值每个种子只有 1 次，g06 与 π_0 的差在 ε 之内，只能说没有退步。
 - 进化者的预测：得分方向多数说对；“压缩次数不变”多次说错；g06、g07 预测的“用量下降”没有兑现。
-- 这些都是选择集上的结果（种子 1001–1003）。检验留给步骤 E（新种子、K8-C48）。
+- 这些都是选择集上的结果（种子 1001–1003）。检验留给步骤 E（新种子；档位当时写的是 K8-C48，**已改为 K8-C60**，见 §24）。
 
 **合规。** 52 次运行，作废 0；越界警告 WARNING 2（`read_denied`：存取键值运行中执行者向 `/tmp` 写文件被拦下，g05、g06 各 1 次），CRITICAL 0。
 策略函数运行中退回 π_0 共 5 次（g05 3 次、g07 2 次，均为 `compact` 结果超过窗口），占函数调用不到 1%；进化者的提议因格式（没有函数块）
@@ -905,3 +906,15 @@ Sketchpad”。
 
 **合规。** 6 次运行，作废 0；越界警告 WARNING 0，CRITICAL 0。策略函数退回 0 次，回滚 0，`summary_unfit` 0，封顶截断 0。
 1 次运行用到单次上限（见上）。正对照在改动 `cb.py` 后重跑：19/19（不含黄金回放）、76/76。
+
+## 26. 机器相关的设置集中到 `configs/site.yaml`（2026-12-02，分支 `local-handoff`）
+
+ContextBench 设置的行为没有变（黄金回放逐字一致，正对照 76/76、24/24）。变的是这些值从哪里读：
+
+- ContextBench 检出的路径：原来在 `configs/contextbench.yaml` 的 `path`，现在是 `configs/site.yaml` 的 `paths.contextbench`；
+- 智能体用户与评分用户的编号：原来在 `configs/sandbox.yaml`，现在是 `configs/site.yaml` 的 `identity`；
+- 沙盒的本机路径（网络拦截库目录、密封归档目录、永不授予的路径、系统只读目录、自检探针的目标）和策略函数子进程的解释器路径：原来写在代码里，现在在 `configs/site.yaml`；
+- 模型代理的端口：只从 `OPENAI_BASE_URL` 读（环境变量，或 `.env`）；原来未设置时回落到 8317，现在未设置就报错；
+- 驱动程序不是 root 时：启动器、守卫、`grant` 都拒绝运行并报错（原来静默跳过切换用户这一步）。
+
+本地模型、交接、题目串、BrowseComp-Plus 的接入是另一套代码（`src/survival/lh/`），说明见 `docs/survival_local_handoff.md` 与 `docs/LOCAL_STACK.md`。

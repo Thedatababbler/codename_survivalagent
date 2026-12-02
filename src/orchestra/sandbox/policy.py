@@ -45,6 +45,7 @@ from urllib.parse import urlparse
 
 import yaml
 
+from orchestra import site as SITE
 from orchestra.sandbox.landlock import Policy, abi_version, port_ranges
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -52,33 +53,60 @@ CONFIG_PATH = ROOT / "configs" / "sandbox.yaml"
 ENFORCED_ENV = "ADAMAS_SANDBOX_ENFORCED"
 VENV_ENV = "ADAMAS_SANDBOX_VENV"
 NETGUARD_SRC = Path(__file__).resolve().parent / "native" / "netguard.c"
-NETGUARD_DIR = Path("/usr/local/lib/adamas")
-SYSTEM_READ = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/proc", "/sys", "/.uv/python_install"]
+# machine values come from configs/site.yaml (orchestra.site); none is written here (2026-12-02)
+NETGUARD_DIR = SITE.get_path("sandbox.netguard_dir")
+SYSTEM_READ = [str(x) for x in SITE.get("sandbox.system_read")]
 DEV_WRITE = ["/dev"]
+ISOLATION_MODES = ("separate_user", "container", "landlock_seccomp")
+ISOLATION_ENV = "ADAMAS_SANDBOX_ISOLATION"
+DENIALS_ENV = "ADAMAS_SANDBOX_DENIALS"
+# landlock_seccomp: agent and driver are one user, so nothing of another process may be readable. /proc is not
+# granted as a tree (every process's directory is under it), only these files; /dev only as these devices
+# (/dev/shm and /dev/mqueue hold the user's other processes' data).
+PROC_FILES = ["/proc/meminfo", "/proc/cpuinfo", "/proc/stat", "/proc/uptime", "/proc/loadavg", "/proc/version",
+              "/proc/filesystems", "/proc/sys"]
+DEV_FILES = ["/dev/null", "/dev/zero", "/dev/full", "/dev/urandom", "/dev/random", "/dev/tty"]
+
+
+def isolation() -> str:
+    """The configured isolation mode. No default: a missing or unknown value is an error, and so is the reserved
+    mode. Nothing here ever picks another mode than the one configured (user decision 2026-12-02)."""
+    mode = SITE.get("isolation", "")
+    if mode not in ISOLATION_MODES:
+        raise SandboxRequiredError(f"configs/site.yaml: `isolation` is {mode!r}; set it to one of {', '.join(ISOLATION_MODES)} "
+                                   "(there is no default); refusing to run")
+    if mode == "container":
+        raise SandboxRequiredError("isolation: container is reserved and not implemented; refusing to run")
+    return mode
+
+
+def isolation_problem() -> str:
+    """'' when this process meets the conditions of the configured mode, else why not."""
+    mode = isolation()
+    if mode == "separate_user":
+        if os.geteuid() != 0:
+            return (f"isolation: separate_user needs a driver that is root (this one is uid {os.geteuid()}) to switch to the "
+                    "independent agent user")
+        return ""
+    if os.geteuid() == 0:
+        return "isolation: landlock_seccomp is for a driver that is an ordinary user; as root, use separate_user"
+    from orchestra.sandbox import seccomp
+
+    why = seccomp.available()
+    return f"isolation: landlock_seccomp: the system-call filter cannot be installed here ({why})" if why else ""
+
+
+def dev_writes() -> list[str]:
+    return list(DEV_FILES) if isolation() == "landlock_seccomp" else list(DEV_WRITE)
+
 EPHEMERAL = (32768, 60999)
 
 
 # Paths no confined policy may grant (user decision 2026-10-11): copies of task projects found by the machine-wide
 # sweep stay on disk and the sandbox keeps them out. Landlock only allows, so this list is enforced by refusing
 # any policy that grants one of them, or a directory above one (``check_explicit_deny``), and probed by S1.
-SEALED_ARCHIVE_DIR = Path("/root/.adamas_sealed")
-EXPLICIT_DENY = (
-    "/usr/local/lib/python3.12/dist-packages",       # system Python packages (PyJWT, flask, dotenv, pathspec, portalocker)
-    "/usr/lib/python3/dist-packages",
-    "/usr/share/python-wheels",
-    "/.uv/python_install/*/lib/python*/site-packages",  # uv-managed interpreters' own packages
-    "/venv",                                         # /venv/mas, /venv/medskill, /venv/livecodebench, ... (other environments)
-    "/opt/portal-aio",
-    "/opt/miniforge3",
-    "/root/projects/mas-baselines",
-    "/root/projects/EvoMAS",
-    "/root/projects/Mini-Agent",
-    "/root/codex-benchmarks/realbench_codex_vanilla",  # realbench data
-    str(ROOT / "data" / "realbench"),
-    "/root/data/.dataproc",
-    "/root/codex-benchmarks/nl2repo/upstream",       # moved to SEALED_ARCHIVE_DIR on 2026-10-11; kept here should it return
-    str(SEALED_ARCHIVE_DIR),
-)
+SEALED_ARCHIVE_DIR = SITE.get_path("sandbox.sealed_archive_dir")
+EXPLICIT_DENY = tuple(SITE.expand(x) for x in SITE.get("sandbox.explicit_deny"))
 
 
 def explicit_deny_paths() -> list[str]:
@@ -214,6 +242,9 @@ def load_config(experiment: dict[str, Any] | None = None) -> dict[str, Any]:
     if (experiment or {}).get("sandbox", {}) and (experiment or {})["sandbox"].get("enforced") is False:
         raise SandboxRequiredError("an experiment config sets sandbox.enforced: false; the sandbox cannot be turned off")
     cfg["sandbox"]["enforced"] = bool((base or {}).get("sandbox", {}).get("enforced"))
+    # the two users are the machine's (configs/site.yaml, identity); an experiment cannot name others
+    cfg["sandbox"]["agent_uid"] = SITE.get("identity.agent_uid")
+    cfg["sandbox"]["scoring_uid"] = SITE.get("identity.scoring_uid")
     return cfg
 
 
@@ -245,7 +276,12 @@ def enforced() -> bool:
 
 
 def proxy_port() -> int:
-    u = urlparse((os.environ.get("OPENAI_BASE_URL") or "http://127.0.0.1:8317/v1").strip())
+    """The port of the proxy backend, from the variable ``model.backends.proxy.base_url_env`` names (environment,
+    then the env file). No fallback: an address that is not configured is an error (user decision 2026-12-02)."""
+    try:
+        u = urlparse(SITE.env(str(SITE.get("model.backends.proxy.base_url_env"))))
+    except SITE.SiteConfigError as e:
+        raise SandboxRequiredError(f"the model address is not configured: {e}") from None
     return int(u.port or (443 if u.scheme == "https" else 80))
 
 
@@ -305,13 +341,20 @@ def venv_reads(venv: str | Path | None) -> list[str]:
     return out
 
 
+def _system_roots() -> list[str]:
+    if isolation() == "landlock_seccomp":
+        return [r for r in SYSTEM_READ if r != "/proc"]
+    return list(SYSTEM_READ)
+
+
 def system_reads() -> list[str]:
-    return without_package_dirs(SYSTEM_READ)
+    extra = [p for p in PROC_FILES if os.path.exists(p)] if isolation() == "landlock_seccomp" else []
+    return without_package_dirs(_system_roots()) + extra
 
 
 def list_only(venv: str | Path | None) -> list[str]:
     """readdir-only directories of a policy: the split-open system roots and interpreter tree."""
-    out = list(listed_dirs(SYSTEM_READ))
+    out = list(listed_dirs(_system_roots()))
     if venv and (Path(venv) / "bin" / "python").exists():
         out += listed_dirs([str(Path(os.path.realpath(Path(venv) / "bin" / "python")).parent.parent)])
     return sorted(set(out))
@@ -331,7 +374,7 @@ def agent_policy(*, workspace: str | Path, private: str | Path, venv: str | Path
     evidence = Path(workspace).parent / "repair_evidence"
     if evidence.is_dir():
         read.append(str(evidence))
-    write = [str(workspace), *git_dirs(Path(workspace)), str(private), *DEV_WRITE]
+    write = [str(workspace), *git_dirs(Path(workspace)), str(private), *dev_writes()]
     return Policy(read=read, write=write, connect_ports=net_ports(), list_dirs=list_only(venv))
 
 
@@ -340,7 +383,7 @@ def gate_policy(*, workspace: str | Path, private: str | Path, venv: str | Path 
     read = system_reads() + venv_reads(venv) + [str(harness_dir), str(ensure_netguard().parent)] + ancestor_configs(workspace)
     if testkit_dir:
         read.append(str(testkit_dir))
-    return Policy(read=read, write=[str(workspace), *git_dirs(Path(workspace)), str(private), *DEV_WRITE], connect_ports=net_ports(),
+    return Policy(read=read, write=[str(workspace), *git_dirs(Path(workspace)), str(private), *dev_writes()], connect_ports=net_ports(),
                   list_dirs=list_only(venv))
 
 
@@ -352,7 +395,7 @@ def scoring_policy(*, cwd: str | Path, private: str | Path, venv: str | Path | N
     read = system_reads() + venv_reads(venv) + [str(ensure_netguard().parent)] + list(extra_read or [])
     if audit_dir:
         read.append(str(audit_dir))
-    return Policy(read=read, write=[str(cwd), str(Path(private) / "tmp"), *DEV_WRITE], connect_ports=net_ports(),
+    return Policy(read=read, write=[str(cwd), str(Path(private) / "tmp"), *dev_writes()], connect_ports=net_ports(),
                   list_dirs=list_only(venv))
 
 
@@ -452,7 +495,7 @@ def confine_command(command: list[str], *, cwd: str | Path, env: dict[str, str] 
             for x in {a, os.path.realpath(a)}:          # a symlinked suite is checked at its real path
                 read.append(x if os.path.isdir(x) else str(Path(x).parent))
     read += ancestor_configs(cwd)
-    write = [str(cwd), *git_dirs(Path(cwd)), str(private), *DEV_WRITE, *[str(w) for w in (extra_write or [])]]
+    write = [str(cwd), *git_dirs(Path(cwd)), str(private), *dev_writes(), *[str(w) for w in (extra_write or [])]]
     # the gate's check script keeps its state beside itself in the run's harness directory
     # (package shadow, custody of the authored suite, the vacuous baseline repository)
     write += [str(Path(a).parent) for a in command[1:] if a.endswith("adamas_cpe_check.py") and os.path.isfile(a)]
@@ -530,8 +573,12 @@ def grant(path: str | Path, *, uid: int | None = None) -> None:
     made itself (a 0700 temporary directory under the system tmp or under outputs/) gets the search bit for others;
     any other impassable directory is an error -- permissions outside the driver's own directories are never
     changed (CLAUDE.md, sandbox rule 7)."""
-    if not enforced() or os.geteuid() != 0:
+    if not enforced():
         return
+    if isolation() == "landlock_seccomp":
+        return                                           # agent and driver are one user: nothing changes hands
+    if os.geteuid() != 0:
+        raise SandboxRequiredError("not root: a directory cannot be handed to the independent agent user; refusing to run")
     uid = agent_uid() if uid is None else int(uid)
     top = Path(path)
     if not top.is_dir() or top.is_symlink():
@@ -564,7 +611,10 @@ def launcher_env(env: dict[str, str], *, uid: int | None = None) -> dict[str, st
     """The launcher imports orchestra.sandbox before it confines itself; it is told which user to become."""
     out = dict(env)
     if enforced():
-        out["ADAMAS_SANDBOX_UID"] = str(agent_uid() if uid is None else int(uid))
+        mode = isolation()
+        out[ISOLATION_ENV] = mode
+        if mode == "separate_user":
+            out["ADAMAS_SANDBOX_UID"] = str(agent_uid() if uid is None else int(uid))
     out["ADAMAS_SANDBOX_ORIG_PYTHONPATH"] = env.get("PYTHONPATH", "")
     out["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), *[p for p in (env.get("PYTHONPATH") or "").split(os.pathsep) if p]])
     return out
@@ -620,13 +670,14 @@ def self_check(policy: Policy, env: dict[str, str], probes: dict[str, str], *, p
 
 def default_probes() -> dict[str, str]:
     """Paths an agent must not read: memory/, dataset (held-out + reference), outputs/, configs/, the source, ~/.codex, /tmp."""
-    ds = Path("/root/codex-benchmarks/projectgen/datasets/CodeProjectEval/python-subset")
-    adamas = Path("/root/projects")
+    ds = SITE.get_path("datasets.cpe")
+    adamas = SITE.get_path("paths.projects_root")
     return {"memory": str(adamas / "AdaMAS" / "memory" / "VERSION"),
             "adamas_source": str(adamas / "AdaMAS" / "src"), "adamas_outputs": str(adamas / "AdaMAS" / "outputs"),
             "adamas_single_outputs": str(adamas / "AdaMAS-single" / "outputs"), "dataset": str(ds), "heldout": str(ds / "tinydb" / "unit_tests"),
             "reference": str(ds / "tinydb" / "tinydb"), "outputs": str(ROOT / "outputs"), "configs": str(ROOT / "configs"),
-            "source": str(ROOT / "src"), "codex_home": "/root/.codex", "global_tmp": "/tmp"}
+            "source": str(ROOT / "src"), "codex_home": str(SITE.get_path("paths.codex_home")),
+            "global_tmp": str(SITE.get_path("paths.global_tmp"))}
 
 
 def write_manifest(run_dir: Path, entry: dict[str, Any]) -> None:

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Model service: vLLM on at most two GPUs, loopback only, with a health check that ends the job when the server
+# does not come up. Rendered by scripts/slurm_render.py from configs/site.yaml (slurm.serve, model.backends);
+# nothing here is written by hand.
+#SBATCH --job-name={{serve.job_name}}
+#SBATCH --time={{serve.time}}
+#SBATCH --gres=gpu:{{serve.gpus}}
+#SBATCH --cpus-per-task={{serve.cpus_per_task}}
+#SBATCH --mem={{serve.mem}}
+{{sbatch_common}}
+#SBATCH --output={{log_dir}}/%x-%j.out
+set -euo pipefail
+{{env_setup}}
+cd {{repo}}
+STATE={{state_dir}}/serve-${SLURM_JOB_ID}
+mkdir -p "$STATE"
+PIDS=()
+cleanup() {                      # only the processes this job started, by their recorded process ids
+  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && wait "$p" 2>/dev/null || true; done
+}
+trap cleanup EXIT
+
+start() {                        # start <name> <model> <port> <gpu list> <tensor parallel size>
+  CUDA_VISIBLE_DEVICES="$4" vllm serve "$2" --host 127.0.0.1 --port "$3" --served-model-name "$2" \
+      --tensor-parallel-size "$5" --gpu-memory-utilization {{serve.gpu_mem_fraction}} {{serve.extra_args}} \
+      > "$STATE/$1.log" 2>&1 &
+  PIDS+=($!)
+  echo "$!" > "$STATE/$1.pid"
+}
+
+{{serve_starts}}
+
+deadline=$(( $(date +%s) + {{serve.health_timeout_seconds}} ))
+for port in {{serve_ports}}; do
+  until curl -sf --noproxy '*' "http://127.0.0.1:${port}/health" > /dev/null; do
+    for p in "${PIDS[@]}"; do kill -0 "$p" 2>/dev/null || { echo "a server process ended before it was healthy; see $STATE"; exit 1; }; done
+    [ "$(date +%s)" -lt "$deadline" ] || { echo "not healthy after {{serve.health_timeout_seconds}} s; giving up"; exit 1; }
+    sleep 10
+  done
+done
+echo "$(hostname)" > "$STATE/host"
+date -u +%FT%TZ > "$STATE/ready"         # the run job waits for this file
+wait -n "${PIDS[@]}"                     # ends when a server ends (or the time limit ends the job)

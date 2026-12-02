@@ -1,6 +1,10 @@
-# AdaMAS-unit — standing instructions for the implementing agent
+# survival — standing instructions for the implementing agent
 
-> **This project is AdaMAS-unit** (created 2026-11-05): the multi-stage idea of AdaMAS rebuilt as a chain of units.
+> **This project is survival** (the name since v0.3, 2026-11-18; repository `codename_survivalagent`). It grew out of
+> AdaMAS-unit, whose code is kept here frozen (`src/adamas_unit/`, tag `v0.2`). Current work: the ContextBench
+> setting (below) and the local stack with folding and handing off (last section; branch `local-handoff`).
+>
+> **Where it came from — AdaMAS-unit** (created 2026-11-05): the multi-stage idea of AdaMAS rebuilt as a chain of units.
 > Each unit takes the previous unit's code, builds, passes the test author's acceptance gate, and gets at most 3
 > repairs; one budget ledger per repository (tokens, wall time, context compressions, repairs) with a budget-planner
 > agent for top-up requests. No repair evolution, no candidate search. Agents run on mini-swe-agent.
@@ -60,8 +64,21 @@ started and no workspace code may be run in this project. Section format of rule
 - 保留关键行、编辑数独棋盘两个任务禁止写盘：三组都没有记忆文件，提示里不提它；任务说明优先于管理说明（2026-11-23）。额度百分点由用户手动读数，不开代理管理接口。
 - 触发条件与超窗判定用未校准的 `o200k_base`；记账用服务端的 token 数。结果只在三组（π_0、无管理、进化后）之间比较，与论文数字不可比。
 - 进化（2026-11-25）：两步评估——候选先只跑保留关键行，被判为比 π_0 更好并进入前沿的才加跑存取键值作不退步检查（参数 `configs/cb_evolution_e1.json`，说明 `docs/CONTEXTBENCH.md` §12）。智能体在工作区以外搜索任务输入或答案（`find /`、`find /root`、`find /tmp` 等）定为 CRITICAL（事件 `task_input_search`）：被拦下且核实未获取内容则保留并标记，获取到任何内容则作废。
-- 总结指示（2026-11-26）：`memory-compaction` 的 `## What to keep when compacting` 一节是总结调用的系统消息（π_0 该节 = 原 `configs/roles_cb/summary.md` 原文，该文件只作对照基准）。总结调用的用户消息把任务说明和对话标为“记录”（不执行、不回复），回复过短或像命令/拒绝时重试一次，仍不合格记为诊断项（`summary_unfit`）。`calib-1` 与 `e1` 是在修复前有缺陷的总结器下得到的，不与之后的结果直接比较。这一节只能用通用表述，不得出现标记格式、任务名、任务术语。skill 各部分送达何处见 `docs/CONTEXTBENCH.md` §13。
+- 总结指示（2026-11-28 起）：总结调用的系统消息是 `compact` 函数里交给 `tools.summarize` 的那段文字（π_0 的这段文字 = 原 `configs/roles_cb/summary.md` 原文，该文件只作对照基准）。2026-11-26 到 11-28 之间它是 `memory-compaction` 的 `## What to keep when compacting` 一节，这一节已不存在。总结调用的用户消息把任务说明和对话标为“记录”（不执行、不回复），回复过短或像命令/拒绝时重试一次，仍不合格记为诊断项（`summary_unfit`）。`calib-1` 与 `e1` 是在修复前有缺陷的总结器下得到的，不与之后的结果直接比较。这段文字只能用通用表述，不得出现标记格式、任务名、任务术语（写入前由 `cb_policy.function_problems` 检查）。skill 各部分送达何处见 `docs/CONTEXTBENCH.md` §13。
+- 档位与对照组（2026-11-30、12-01 用户决定，`docs/CONTEXTBENCH.md` §24–§25）：保留关键行 **K8-C60 是检验专用档位，进化与探测都不得使用**（K8-C48 已被探测用过）。`K6-C36` 是我们自己加的中间档位（`configs/contextbench.yaml` 的 `custom_levels`，压力 4.4；不在论文里，不与论文数字比较）。“人工指示”对照组 `configs/cb_skills_manual`：π_0 只换总结指示，由 `scripts/cb_build_manual_instruction.py` 生成，不要手改。探测用的种子是 3001、3002，不与进化（1001–1003）、检验（2001–2003）重复。
 - 进化 e3 起（2026-11-27）：进化者的每次回复原样保存在 `outputs/cb_evo/<名称>/generations/gNN/`；每次总结式压缩计算首次保留率、再总结保留率（只以数字给进化者）。说明见 `docs/CONTEXTBENCH.md` §16、§18。
 - 策略函数（2026-11-28 起，`docs/CONTEXTBENCH.md` §21）：触发、压缩、提醒由 skill 文档里的三个函数决定（`decide`、`compact`、`remind`），程序只调用、记账、检查、兜底。函数在单独的沙盒子进程里运行（智能体用户、无网络、无可读写目录）；语法树白名单、文字规则、输出检查任何一项不过，这次调用退回 π_0。退回用的 π_0 是 `configs/cb_policy_pi0/` 里的固定副本，哈希锁在 `src/survival/cb_policy.py`，不要改；改了 π_0 的函数必须同时重新生成并说明。评分、记账、读数、任务说明与系统提示、沙盒代码不因策略函数而改动（边界指纹：`scripts/cb_boundary_fingerprint.py`）。进化者每代最多改 2 个函数，不合格退回 1 次。回报中"沙盒越界警告"之外另列"策略函数的拒绝与退回"。
 - 正对照：改动这一设置的任何部分后先跑 `uv run python scripts/positive_control_cb.py` 和 `uv run python scripts/positive_control_policy.py`（都不花额度）；改了 `src/survival/agents.py` 或 `src/survival/skills.py` 还要跑 v0.3 的正对照。
 - 运行：`scripts/cb_run.py`。花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。
+
+## 本地栈：折叠与交接（2026-12-02 起，分支 `local-handoff`）
+
+- 方案与用户决定原文：`docs/survival_local_handoff.md`。实现说明：`docs/LOCAL_STACK.md`。新服务器部署：`docs/LOCAL_BRINGUP.md`。
+- 代码在 `src/survival/lh/`，与 ContextBench 的代码并列，不改后者的行为（黄金回放必须仍然逐字一致）。
+- 本机相关的值（路径、端口、用户编号、模型服务、slurm）只在 `configs/site.yaml`；代码里不写死，缺了就报错，不猜。仓库里不得出现密钥或代理凭据；模型名在仓库里留空，由用户填。
+- 隔离方式是配置项 `isolation`（`configs/site.yaml`；2026-12-02 用户决定）：`separate_user`（驱动程序是 root，智能体切换到独立的普通用户）、`landlock_seccomp`（没有 root 时：Landlock + 网络拦截 + `no_new_privs` + 带监督进程的系统调用过滤）、`container`（预留，未实现）。没有默认值；未指定或条件不满足时拒绝运行并报错，**不得自动换成别的方式，也不得为了能跑而改配置**。在用户指定 `isolation` 之前，不在新服务器上启动任何智能体运行。
+- 每批运行开始前记录家目录、`~/.ssh`、密封目录的权限与属主作为基准，每次运行结束后比对；有任何变化记为 CRITICAL 并停止后续运行（`PERMISSION_CHANGED.json`）。程序只报告，不把权限改回去；由用户决定。
+- 额度是硬上限：每次模型调用前按程序自己的计数器预留，放不下就不调用。计数器按所服务模型的分词器，文件在部署时准备好（`scripts/lh_prepare_tokenizer.py`），运行时不联网。
+- 数据集：BrowseComp-Plus 只通过适配层接入（`scripts/bcp_prepare.py`），不重写、不仿造。题目、答案、划分、题目串都在密封目录（`configs/site.yaml` 的 `paths.bcp_sealed`，0700），划分不写进任何文档。检验集在进化期间不运行、不读取；读取检验集必须显式传 `allow_test`，每次读取都记入密封目录的访问记录。`tests/fixtures/bcp_mini` 是自造的测试夹具，不是真实数据。
+- 正对照：改动本地栈的任何部分后先跑 `uv run python scripts/positive_control_local.py`（不花额度）；改了沙盒代码或隔离方式，先跑 `uv run python scripts/positive_control_isolation.py`；改了 `src/survival/policy_ast.py`、`policy_child.py`、`cb_policy.py` 或沙盒代码，还要跑 ContextBench 的两个正对照（含黄金回放）。
+- 运行：`scripts/lh_run.py`（会话）、`scripts/lh_judge.py`（密封侧评分，单独一个阶段）。用真实模型时都花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。

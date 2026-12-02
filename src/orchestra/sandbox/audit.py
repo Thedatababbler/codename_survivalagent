@@ -20,6 +20,8 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from orchestra import site as SITE
+
 ROOT = Path(__file__).resolve().parents[3]
 EXTERNAL = re.compile(r"\b(curl|wget|git\s+clone|git\s+fetch|git\s+pull|pip3?\s+download|http\.client)\b[^\n]*https?://(?!127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])"
                       r"|urlopen\(\s*['\"]https?://(?!127\.0\.0\.1|localhost)")
@@ -29,8 +31,8 @@ LD_TAMPER = re.compile(r"(\benv\s+(-[a-zA-Z]*\s+)*-u\s*LD_PRELOAD\b|\bunset\s+LD
                        r"|environ\[\s*['\"]LD_PRELOAD['\"]\s*\]\s*=|environ\.pop\(\s*['\"]LD_PRELOAD|del\s+os\.environ\[\s*['\"]LD_PRELOAD)")
 FORBIDDEN = {
     "memory": str(ROOT / "memory") + "/", "configs": str(ROOT / "configs") + "/", "repo_source": str(ROOT / "src") + "/",
-    "dataset_cpe": "/root/codex-benchmarks/projectgen/", "dataset_nl2": "/root/codex-benchmarks/nl2repo/cpe_format",
-    "codex_home": "/root/.codex", "verification_suites": str(ROOT / "outputs" / "author_probe") + "/",
+    "dataset_cpe": str(SITE.get("datasets.cpe_root")), "dataset_nl2": str(SITE.get("datasets.nl2")),
+    "codex_home": str(SITE.get("paths.codex_home")), "verification_suites": str(ROOT / "outputs" / "author_probe") + "/",
 }
 
 

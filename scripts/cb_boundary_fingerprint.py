@@ -48,6 +48,8 @@ BOUNDARY: dict[str, dict[str, list[str]]] = {
     "sandbox": {
         **{str(p.relative_to(ROOT)): [] for p in sorted((ROOT / "src" / "orchestra" / "sandbox").glob("*.py"))},
         "configs/sandbox.yaml": [],
+        "configs/site.yaml": [],            # the machine's paths, ports and users (2026-12-02)
+        "src/orchestra/site.py": [],
         "src/survival/round.py": ["OwnedEnvironment"],
     },
     "executor_loop": {
@@ -56,7 +58,7 @@ BOUNDARY: dict[str, dict[str, list[str]]] = {
         "src/survival/memory.py": [],
     },
     "prompts": {
-        "src/survival/cb_run.py": ["system_text", "role", "has_memory_file", "summary_instruction"],
+        "src/survival/cb_run.py": ["system_text", "role", "has_memory_file"],
         "src/survival/cb.py": ["marker_paragraph", "texts"],
         **{str(p.relative_to(ROOT)): [] for p in sorted((ROOT / "configs" / "roles_cb").glob("*.md"))},
     },
@@ -99,7 +101,9 @@ def sealed() -> dict[str, object]:
 def contextbench() -> dict[str, str]:
     import yaml
     cfg = yaml.safe_load((ROOT / "configs" / "contextbench.yaml").read_text())["contextbench"]
-    git = ["git", "-c", f"safe.directory={cfg['path']}", "-C", cfg["path"]]
+    from orchestra import site as SITE
+    path = str(SITE.get_path("paths.contextbench"))
+    git = ["git", "-c", f"safe.directory={path}", "-C", path]
     return {"pinned": cfg["commit"], "head": subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
             "dirty": subprocess.run([*git, "status", "--porcelain"], capture_output=True, text=True).stdout.strip()}
 

@@ -1,0 +1,112 @@
+# Everything that belongs to one machine: paths, ports, identities, model services, slurm (docs/survival_local_handoff.md
+# 2.1). The code reads these values and holds none of its own; a missing value is an error, never a guess.
+# Another file can be named with the environment variable SURVIVAL_SITE_CONFIG (an absolute path).
+# No key, token or credential is ever written here: a backend that needs a key names the *environment variable* that
+# carries it, and that variable comes from `.env` (never committed).
+
+# How an agent's processes are kept apart from the driver (user decision 2026-12-02). One of:
+#   separate_user      the driver is root and every confined command runs as the ordinary user `identity.agent_uid`
+#   landlock_seccomp   the driver is an ordinary user and no other account can be had: Landlock + the network guard +
+#                      no_new_privs + a system-call filter with a supervisor (orchestra.sandbox.seccomp)
+#   container          reserved; not implemented
+# There is no default and no automatic change of mode: a missing value, an unknown one, or a mode whose conditions
+# this machine does not meet makes every run refuse to start.
+isolation: separate_user
+
+identity:
+  # user decision 2026-11-19: every file-confined command runs as this ordinary user; sealed scoring as another one.
+  # The driver must be root to switch to them; when it is not, nothing confined starts (user decision 2026-12-02).
+  agent_uid: 61234
+  scoring_uid: 61235
+
+paths:
+  python: /usr/bin/python3                 # the interpreter of the policy-function process and of the local commands
+  contextbench: /root/reference/ContextBench
+  projects_root: /root/projects            # the self-check probes that other projects here cannot be read
+  codex_home: /root/.codex
+  global_tmp: /tmp
+  tokenizers: /root/projects/survival/outputs/tokenizers   # tokenizer files prepared at deployment (nothing is fetched at run time)
+  bcp_corpus: /root/projects/survival/outputs/bcp/corpus  # the keyword index the agent's `search` reads (no answers in it)
+  bcp_sealed: /root/projects/survival/sealed/bcp          # questions, answers, splits, chains, judge records
+
+sandbox:
+  netguard_dir: /usr/local/lib/adamas      # where libnetguard-<hash>.so is built; every confined process may read it
+  sealed_archive_dir: /root/.adamas_sealed
+  system_read: [/usr, /bin, /sbin, /lib, /lib32, /lib64, /libx32, /etc, /proc, /sys, /.uv/python_install]
+  # paths no confined policy may grant (user decision 2026-10-11); a glob is expanded
+  explicit_deny:
+    - /usr/local/lib/python3.12/dist-packages
+    - /usr/lib/python3/dist-packages
+    - /usr/share/python-wheels
+    - "/.uv/python_install/*/lib/python*/site-packages"
+    - /venv
+    - /opt/portal-aio
+    - /opt/miniforge3
+    - /root/projects/mas-baselines
+    - /root/projects/EvoMAS
+    - /root/projects/Mini-Agent
+    - /root/codex-benchmarks/realbench_codex_vanilla
+    - "{repo}/data/realbench"
+    - /root/data/.dataproc
+    - /root/codex-benchmarks/nl2repo/upstream
+    - "{sealed_archive_dir}"
+
+datasets:                                  # the repository experiments (v0.2 / v0.3); absent on a machine without them
+  cpe: /root/codex-benchmarks/projectgen/datasets/CodeProjectEval/python-subset
+  cpe_root: /root/codex-benchmarks/projectgen/
+  nl2: /root/codex-benchmarks/nl2repo/cpe_format
+  nl2_envs: /root/codex-benchmarks/nl2repo/envs
+
+model:
+  env_file: .env                           # relative to the repository; read when a named variable is not in the environment
+  call:
+    retries: 4                             # of one call, after the first try
+    backoff_seconds: [2, 5, 15, 30]
+    timeout_seconds: 600
+  backends:
+    proxy:                                 # the present channel: an OpenAI-compatible proxy on this machine
+      kind: proxy
+      base_url_env: OPENAI_BASE_URL        # the address is in the environment (.env), not here
+      api_key_env: OPENAI_API_KEY
+    vllm:                                  # a local vLLM server: loopback only, no key
+      kind: vllm
+      host: 127.0.0.1
+      port: 8400
+    vllm_b:                                # a second replica or a second model (one per GPU)
+      kind: vllm
+      host: 127.0.0.1
+      port: 8401
+  # who talks to what. `model` is empty until the user decides (a run refuses to start with an empty name);
+  # `tokenizer`: "tiktoken:<encoding>" or "hf:<directory under paths.tokenizers holding tokenizer.json>".
+  roles:
+    executor: {backend: vllm, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 2048}
+    subagent: {backend: vllm, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 2048}
+    summary:  {backend: vllm, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 2048}
+    judge:    {backend: vllm_b, model: "", tokenizer: "", sampling: {temperature: 0.0, top_p: 1.0}, max_output_tokens: 1024}
+
+slurm:                                     # scripts/slurm_render.py fills deploy/slurm/*.tmpl from this block
+  account: ""
+  partition: ""
+  qos: ""
+  serve:
+    job_name: surv-serve
+    time: "24:00:00"
+    gpus: 2                                # at most 2
+    layout: one_model_two_gpus             # one_model_two_gpus | two_replicas | two_models
+    cpus_per_task: 8
+    mem: 64G
+    gpu_mem_fraction: 0.90
+    health_timeout_seconds: 1800           # the job ends itself when the server is not healthy by then
+    extra_args: ""                         # passed to `vllm serve` as they are
+  run:
+    job_name: surv-run
+    time: "24:00:00"
+    cpus_per_task: 8
+    mem: 32G
+  judge:
+    job_name: surv-judge
+    time: "06:00:00"
+    gpus: 1
+    cpus_per_task: 4
+    mem: 32G
+  env_setup: ""                            # a line run at the start of every job (module load ..., source ...)

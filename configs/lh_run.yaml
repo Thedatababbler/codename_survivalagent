@@ -1,0 +1,20 @@
+# The settings of a run of the local stack that are not a control group's (docs/survival_local_handoff.md 2.4).
+# The values marked "user" are the user's to decide before a real run (docs/LOCAL_BRINGUP.md); the ones here are
+# placeholders that the positive controls override.
+run:
+  window: 16384                 # user: the context window the program enforces, whatever the model supports
+  task_token_budget: 200000     # user: per question (single mode): executor + sub-agents + summaries; the experiment's variable
+  session_token_budget: 0       # user: chain mode, one budget for the whole chain (0: questions x task_token_budget)
+  safety_token_cap: 2000000     # per session, above any experimental budget: a guard against a bug, never the variable
+  max_steps_per_question: 60
+  max_format_errors: 5          # replies in a row without an action, per question
+  sub_max_steps: 20             # the most steps a sub-agent may be given
+  sub_token_share: 0.5          # the most of what is left that one sub-agent may be given
+  result_max_tokens: 1200       # a sub-agent's result as it enters the context
+  observe_max_tokens: 3000      # a tool's output as it enters the context (after `observe`)
+  min_output_tokens: 64         # a call is not made when not even this much output fits the budget or the window
+search:
+  k: 5                          # official tool: k = 5
+  snippet_chars: 2000           # official tool: the first 512 tokens (Qwen3-0.6B tokenizer); ours counts characters
+  part_chars: 8000
+  shell: false                  # true only in the positive controls: other command lines go to the sandboxed shell

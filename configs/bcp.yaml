@@ -1,0 +1,25 @@
+# BrowseComp-Plus: what was confirmed about the upstream (2026-12-02; by reading the repository, the dataset cards
+# and the paper on the web; nothing was downloaded to this machine) and the rules of our adapter.
+# Details and what differs from the official setup: docs/LOCAL_BRINGUP.md.
+upstream:
+  repository: https://github.com/texttron/BrowseComp-Plus
+  commit: 046949032b0328319cc9a02663a759ec601d9402      # HEAD of main on 2026-05-28; the adapter was written against it
+  licence: MIT                                           # code and the three Hugging Face datasets
+  paper: arXiv 2508.06600
+  datasets:
+    queries: Tevatron/browsecomp-plus                    # 830 queries; every text field obfuscated (base64 + XOR with a canary)
+    corpus: Tevatron/browsecomp-plus-corpus              # 100,195 documents, 3.26 GB; fields docid, text, url; not obfuscated
+    indexes: Tevatron/browsecomp-plus-indexes            # prebuilt Pyserini BM25 (2.2 GB, needs Java 21) and dense indexes
+  n_queries: 830
+  n_documents: 100195
+  official_retrieval: "search(query) -> top 5 hits {docid, score, snippet = first 512 tokens}; get_document is optional and off in the main results"
+  official_scoring: "LLM judge (repository default Qwen3-32B through vLLM; the paper used gpt-4.1) with GRADER_TEMPLATE of search_agent/prompts.py; accuracy, evidence recall, search calls, calibration error"
+  decrypt: "python scripts_build_index/decrypt_dataset.py --output data/browsecomp_plus_decrypted.jsonl (the upstream's own script; we do not reimplement it)"
+  judge_prompt_file: search_agent/prompts.py
+  judge_prompt_name: GRADER_TEMPLATE
+adapter:
+  # the split of a question: sha256("<salt>:<query_id>") as a fraction of 2^256, compared with the cumulative shares
+  split_salt: survival-bcp-split-v1
+  split_shares: {evolve: 0.15, dev: 0.15, test: 0.70}    # user: the sizes of the three sets (docs/LOCAL_BRINGUP.md)
+  chain_salt: survival-bcp-chain-v1
+  judge_fields: [question, response, correct_answer]     # the placeholders the judge prompt must have, and no others

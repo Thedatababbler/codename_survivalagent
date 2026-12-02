@@ -93,6 +93,9 @@ def observations(model: Scripted) -> list[str]:
 
 
 def main() -> int:
+    code = V2.skip_all("the v0.3 positive control")
+    if code is not None:
+        return code
     require_sandbox("positive control v0.3")
     scratch = ROOT / "outputs" / "sandbox"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -680,7 +683,7 @@ print(json.dumps(out))
     for k, v in sorted(checks.items(), key=lambda kv: (len(kv[0].split()[0]), kv[0])):
         print(("ok  " if v else "FAIL"), k)
     ok_all = all(checks.values()) and len(checks) >= 20
-    print(json.dumps({"ok": ok_all, "passed": sum(checks.values()), "checks": len(checks)}))
+    print(json.dumps({"ok": ok_all, "passed": sum(checks.values()), "checks": len(checks), "skipped": 0}))
     return 0 if ok_all else 1
 
 

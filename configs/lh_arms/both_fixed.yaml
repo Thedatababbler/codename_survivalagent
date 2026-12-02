@@ -1,0 +1,8 @@
+# both allowed, a fixed simple rule: at three quarters of the window hand off once per question while more than
+# 40% of the budget is left, otherwise fold
+name: both_fixed
+policy: configs/lh_policies/both_fixed
+allow_fold: true
+allow_handoff: true
+max_folds: 40
+max_handoffs: 8

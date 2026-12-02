@@ -1,0 +1,9 @@
+FIXTURE JUDGE PROMPT (not the upstream's). Decide whether the response answers the question correctly.
+
+Question: {question}
+
+Response: {response}
+
+Correct answer: {correct_answer}
+
+Reply with one line: `correct: yes` or `correct: no`.

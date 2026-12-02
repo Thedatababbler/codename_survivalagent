@@ -1,0 +1,7 @@
+# no management: nothing folds, nothing is handed off; when the context is full the oldest turns are dropped
+name: none
+policy: ""
+allow_fold: false
+allow_handoff: false
+max_folds: 0
+max_handoffs: 0

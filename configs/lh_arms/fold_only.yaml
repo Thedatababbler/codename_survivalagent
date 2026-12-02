@@ -1,0 +1,6 @@
+name: fold_only
+policy: configs/lh_policies/fold_only
+allow_fold: true
+allow_handoff: false
+max_folds: 40
+max_handoffs: 0

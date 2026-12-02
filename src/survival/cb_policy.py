@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from orchestra import site as SITE
 from orchestra.sandbox import policy as SB
 from orchestra.sandbox.landlock import Policy as LandlockPolicy
 from survival import cb as CB
@@ -67,7 +68,7 @@ MAX_LINE = 16_000_000               # bytes of one message of the child
 NOTE_HEAD = "[Context compacted: summary of your earlier work in this session]"
 NOTE_MARK = "[Context compacted"
 PLACEHOLDERS = ("ratio", "compressions", "round_tokens")
-PYTHON = "/usr/bin/python3"
+PYTHON = str(SITE.get_path("paths.python"))     # configs/site.yaml (2026-12-02)
 TRACE_DIR: Path | None = None       # the positive control's system-call record (section 9.3): one strace file per process
 STREAM = "cb_stream"                # as survival.cb_agent.STREAM (not imported: cb_agent imports this module)
 

@@ -1,0 +1,8 @@
+# both allowed, the functions an evolution arrives at; its starting point is the fixed rule (a copy of both_fixed).
+# No evolution has been run: until one is, this group is identical to both_fixed.
+name: both_evolved
+policy: configs/lh_policies/both_evolved
+allow_fold: true
+allow_handoff: true
+max_folds: 40
+max_handoffs: 8

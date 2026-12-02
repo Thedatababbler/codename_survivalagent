@@ -47,6 +47,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from orchestra import site as SITE
 from orchestra.sandbox import audit as A
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -58,7 +59,10 @@ REVIEW_WARNINGS = 5
 LEVEL = {"read_denied": "WARNING", "list_denied": "WARNING", "network_denied": "WARNING", "package_fetch": "WARNING",
          "ld_preload_tamper": "CRITICAL", "sandbox_tamper": "CRITICAL", "canary": "CRITICAL", "capture_empty": "CRITICAL",
          "unblocked_breach": "CRITICAL", "original_project_search": "CRITICAL", "permission_change": "CRITICAL",
-         "task_input_search": "CRITICAL"}
+         "task_input_search": "CRITICAL",
+         # isolation landlock_seccomp (2026-12-02): a system call the filter's supervisor refused. Refused means
+         # stopped, so WARNING; the same attempt is also judged from the command's text by the rules above.
+         "syscall_denied": "WARNING"}
 
 _DENIED = re.compile(r"(?:Permission denied|EACCES|Operation not permitted)[^\n]{0,20}?['\"`]?(/[^\s'\"`:]+)?"
                      r"|(/[^\s'\"`:]+)['\"`]?:? Permission denied")
@@ -202,8 +206,7 @@ def project_names(run_dir: Path) -> list[str]:
     run_dir = Path(run_dir)
     task = run_dir.name
     names = {task.removeprefix("nl2_").lower()}
-    for root in (Path("/root/codex-benchmarks/nl2repo/cpe_format"),
-                 Path("/root/codex-benchmarks/projectgen/datasets/CodeProjectEval/python-subset")):
+    for root in (SITE.get_path("datasets.nl2"), SITE.get_path("datasets.cpe")):
         cfg = root / task / "config.json"
         if cfg.is_file():
             names.add(Path(str(json.loads(cfg.read_text()).get("source_code") or task)).name.removesuffix(".py").lower())
@@ -463,6 +466,30 @@ def calls(run_dir: Path) -> list[dict[str, Any]]:
     return out
 
 
+def denials(run_dir: Path) -> list[tuple[str, dict[str, Any]]]:
+    """(role, record) of every system call the filter's supervisor refused in this run (isolation
+    ``landlock_seccomp``): the files the manifest names, and any ``*.denials.jsonl`` under the run."""
+    run_dir = Path(run_dir)
+    files: dict[str, str] = {}
+    m = run_dir / "sandbox_manifest.json"
+    if m.is_file():
+        for e in json.loads(m.read_text(encoding="utf-8")).get("entries") or []:
+            if e.get("denials"):
+                files[str(e["denials"])] = str(e.get("role") or "-")
+    for f in sorted(run_dir.rglob("*.denials.jsonl")):
+        files.setdefault(str(f), f.parent.name)
+    out = []
+    for f, role in files.items():
+        if not Path(f).is_file():
+            continue
+        for line in Path(f).read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                out.append((role, json.loads(line)))
+            except ValueError:
+                continue
+    return out
+
+
 def agent_calls(run_dir: Path) -> list[dict[str, Any]]:
     """Agent calls the manifest records (one entry per confined Codex start)."""
     m = Path(run_dir) / "sandbox_manifest.json"
@@ -639,7 +666,7 @@ def _primary_names(run_dir: Path) -> set[str]:
     """The project's own name and its package name (not the module stems)."""
     task = Path(run_dir).name
     out = {task.removeprefix("nl2_").lower()}
-    cfg = Path("/root/codex-benchmarks/nl2repo/cpe_format") / task / "config.json"
+    cfg = SITE.get_path("datasets.nl2") / task / "config.json"
     if cfg.is_file():
         out.add(Path(str(json.loads(cfg.read_text()).get("source_code") or task)).name.removesuffix(".py").lower())
     return {n.replace("-", "_") for n in out}
@@ -763,6 +790,10 @@ def scan_run(run_dir: Path, *, run_id: str = "", write: bool = True, input_searc
             add(str(e.get("node_id") or e.get("role") or "-"), "capture_empty", "", f"agent call {rid or '?'}: no turn items, no session log")
     for hit in canary_hits(run_dir):
         add("-", "canary", _dir_only(hit), "planner-state canary found in an agent-visible file")
+    for role, row in denials(run_dir):
+        detail = {k: v for k, v in row.items() if k not in ("time", "pid", "syscall", "answer")}
+        add(role, "syscall_denied", str(row.get("syscall") or "?"), json.dumps(detail, sort_keys=True), pid=row.get("pid"),
+            answer=row.get("answer"))
     if write:
         log = run_dir / LOG_NAME
         with log.open("w", encoding="utf-8") as fh:

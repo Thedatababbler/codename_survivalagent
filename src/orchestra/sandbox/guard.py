@@ -55,6 +55,12 @@ def require_sandbox(role: str) -> None:
         raise SandboxRequiredError(f"{role}: Landlock unavailable ({exc}); refusing to start") from exc
     if abi < MIN_ABI:
         raise SandboxRequiredError(f"{role}: Landlock ABI {abi} < {MIN_ABI} (no TCP rules); refusing to start")
+    # user decision 2026-12-02: the isolation mode is configured, never chosen here; when this process does not
+    # meet its conditions (not root under separate_user: no independent user to switch to; root, or no filter,
+    # under landlock_seccomp) nothing starts. Running on in another mode is not an accepted fallback.
+    why = SB.isolation_problem()
+    if why:
+        raise SandboxRequiredError(f"{role}: {why}; refusing to start")
     try:
         lib = SB.ensure_netguard()
     except Exception as exc:  # noqa: BLE001
@@ -84,6 +90,8 @@ def assert_confined_launch(cmd: list[str], env: dict[str, str] | None, *, role: 
         raise SandboxRequiredError(f"{role}: policy leaves the network open")
     if not pol.get("restrict_fs", True) and not allow_open_fs:
         raise SandboxRequiredError(f"{role}: policy leaves the filesystem open (only sealed held-out scoring may)")
+    if (env or {}).get(SB.ISOLATION_ENV) != SB.isolation():
+        raise SandboxRequiredError(f"{role}: the launch environment does not carry the configured isolation mode")
     if pol.get("restrict_fs", True) and os.geteuid() == 0 and int((env or {}).get("ADAMAS_SANDBOX_UID") or 0) < 1000:
         raise SandboxRequiredError(f"{role}: the command would run as root (no agent user in its launch environment)")
     pre = (env or {}).get("LD_PRELOAD", "")

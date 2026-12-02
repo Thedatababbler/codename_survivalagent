@@ -1,0 +1,27 @@
+#!/bin/bash
+# Experiment sessions. Must run on the node of the serving job (the servers listen on loopback only): it waits for
+# that job's ready file, runs, and cleans up only what it started. A run that is submitted again takes up where it
+# stopped (finished sessions are skipped; the ledger is not counted twice).
+#   sbatch --export=ALL,SERVE_JOB=<serving job id>,RUN_ARGS="--run r1 --arm fold_only --split dev --limit 20 --batch-tokens 5000000" run.sbatch
+#SBATCH --job-name={{run.job_name}}
+#SBATCH --time={{run.time}}
+#SBATCH --cpus-per-task={{run.cpus_per_task}}
+#SBATCH --mem={{run.mem}}
+{{sbatch_common}}
+#SBATCH --output={{log_dir}}/%x-%j.out
+set -euo pipefail
+{{env_setup}}
+cd {{repo}}
+: "${SERVE_JOB:?give the serving job id (SERVE_JOB)}"
+: "${RUN_ARGS:?give the arguments of scripts/lh_run.py (RUN_ARGS)}"
+STATE={{state_dir}}/serve-${SERVE_JOB}
+until [ -f "$STATE/ready" ]; do
+  squeue -h -j "$SERVE_JOB" > /dev/null 2>&1 && [ -n "$(squeue -h -j "$SERVE_JOB")" ] || { echo "serving job $SERVE_JOB is not running"; exit 1; }
+  sleep 15
+done
+[ "$(cat "$STATE/host")" = "$(hostname)" ] || { echo "this job is on $(hostname), the servers on $(cat "$STATE/host"): loopback cannot be reached"; exit 1; }
+uv run python scripts/sandbox_selfcheck.py            # the sandbox first; a failure ends the job
+uv run python scripts/lh_run.py $RUN_ARGS &
+RUN_PID=$!
+trap 'kill "$RUN_PID" 2>/dev/null || true' EXIT       # this job's own process, by its process id
+wait "$RUN_PID"

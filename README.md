@@ -1,43 +1,60 @@
-# AdaMAS-unit
+# survival
 
-AdaMAS 多阶段方法的单元化重构：按里程碑串行执行单元，单元之间只传代码；每个单元经过出题者的验收门，至多修复 3 次；
-整个仓库共用一本预算账本（token、等待时间、上下文压缩次数、修复次数），由独立的预算规划者审批追加申请。
-智能体框架为 mini-swe-agent。
+在 token 额度和上下文窗口都受限的条件下，智能体怎样管理自己的上下文：什么时候折叠（压缩）、怎样折叠、什么时候把一段工作交接给子智能体。
+管理策略写成几个小函数，由程序调用、检查、兜底，并可以被进化。
 
-v0.2：一次完整的多阶段执行称为一个轮回；只有预算规划者在轮回之间进化（预算表、通用规则、轮回摘要），
-考卷只出一次并冻结，经过验证的规则晋升为 harness 机制。
+仓库里有三代代码，后两代是当前工作：
 
-- 设计（v0.2，合成稿）：[docs/DESIGN.md](docs/DESIGN.md)
-- 用户的设计扩展原文：[docs/AdaMAS-unit：可进化的预算规划者（设计扩展 v0.2）.md](<docs/AdaMAS-unit：可进化的预算规划者（设计扩展 v0.2）.md>)
-- 如何使用现有框架（AdaMAS、mini-swe-agent）：[docs/USING_ADAMAS.md](docs/USING_ADAMAS.md)
-- 沙盒越界警告格式：[docs/sandbox_breach_log.md](docs/sandbox_breach_log.md)
+| 部分 | 状态 | 代码 | 说明 |
+|---|---|---|---|
+| 代码仓库多阶段实验（AdaMAS-unit v0.2、v0.3） | 冻结 / 暂停 | `src/adamas_unit/`、`src/survival/{agents,round,planner,…}.py` | `docs/DESIGN.md`、`docs/V03_MAPPING.md` |
+| ContextBench 设置（四个合成任务；策略函数 `decide` / `compact` / `remind`；进化 e1–e5） | 结果见文档 | `src/survival/cb*.py`、`policy_*.py` | `docs/CONTEXTBENCH.md` |
+| 本地栈（本地模型、硬额度、折叠与交接、题目串、BrowseComp-Plus 接入） | 已实现，只经过脚本模型的正对照，尚未用真实模型运行 | `src/survival/lh/` | `docs/LOCAL_STACK.md`、`docs/survival_local_handoff.md`、`docs/LOCAL_BRINGUP.md` |
 
-## 状态（2026-11-05）
+## 状态（2026-12-02，分支 `local-handoff`）
 
-轮回之内的流水线已经写完，正对照通过；尚未做任何花额度的运行。轮回之间只写了机械部分（预算表校验、接受规则、规划者状态）。
+- ContextBench：进化 e5 完成，最终选择 g06；之后的两次难度探测见 `docs/CONTEXTBENCH.md` §24–§25。检验（步骤 E）未做，e6 暂停。
+- 本地栈：代码、五个对照组的配置、slurm 模板、数据集适配层写完；没有下载数据，没有用真实模型跑过。
 
-| 模块 | 文件 |
-|---|---|
-| 沙盒（复制自 AdaMAS 34276d69）、越界扫描（加了 mini-swe-agent 命令记录入口、规划者状态金丝雀） | `src/orchestra/sandbox/` |
-| 出题审计、文档名称提取（复制）、测试工具包（复制） | `src/orchestra/codeprojecteval/`、`src/orchestra/harness/testkit/` |
-| 题目与单元、工作区 | `src/adamas_unit/task.py` |
-| 预算账本 | `src/adamas_unit/ledger.py` |
-| 带预算的智能体（mini-swe-agent 子类）、沙盒环境 | `src/adamas_unit/agent.py`、`sandbox_env.py` |
-| 模型通道、压缩摘要 | `src/adamas_unit/model.py` |
-| 会话包装、角色提示 | `src/adamas_unit/sessions.py`、`configs/roles/` |
-| 验收门（逐条结果、三栏） | `src/adamas_unit/gate.py`、`gate_plugin.py` |
-| 预算规划者（四类决定、固定规则兜底） | `src/adamas_unit/planner.py` |
-| 进展测量（快照副本、harness 开销） | `src/adamas_unit/progress.py` |
-| 出题阶段（审计、修卷、空洞用例、冻结与哈希） | `src/adamas_unit/authoring.py` |
-| 提交检查 | `src/adamas_unit/submit_check.py` |
-| 单元执行器与单轮驱动 | `src/adamas_unit/round.py` |
-| 规划者状态（预算表、规则、轮回摘要；带金丝雀） | `src/adamas_unit/planner_state.py` |
-| 进化者的机械部分（校验、接受规则） | `src/adamas_unit/evolver.py` |
+## 规则（细则在 `CLAUDE.md`）
 
-    uv run python scripts/sandbox_selfcheck.py      # 沙盒自检，11 项
-    uv run python scripts/positive_control.py       # 正对照，33 项，不调用模型
-    uv run --group dev pytest -q tests              # 单元测试
-    uv run python scripts/author_suites.py ...      # 出题阶段（花额度）
-    uv run python scripts/run_round.py ...          # 一个轮回（花额度）
+- 任何启动智能体或执行其命令的运行都在沙盒里。隔离方式由 `configs/site.yaml` 的 `isolation` 指定，没有默认值；条件不满足时拒绝运行，不会自动换方式。
+- 题目、答案、划分在密封目录，不进仓库，智能体读不到。检验集在进化期间不运行、不读取。
+- 本机的路径、端口、用户编号、模型服务只在 `configs/site.yaml`。仓库里没有密钥；模型名留空，由使用者填写。
+- 花额度的运行先说明预计用量。
 
-尚未写：诊断（DESIGN §8.4 的八项）、进化者的提议调用、单元重放、密封评分（E2 才用）、E0 的批量驱动。
+## 常用命令
+
+    uv sync                                               # 环境（Python 3.11；依赖版本锁在 uv.lock）
+    uv run python scripts/sandbox_selfcheck.py            # 沙盒自检（不存在的探测目标标为 SKIP）
+    uv run pytest -q                                      # 单元测试
+
+    # 正对照，都不花额度
+    uv run python scripts/positive_control_local.py       # 本地栈
+    uv run python scripts/positive_control_isolation.py   # 隔离方式（landlock_seccomp 的对抗用例）
+    uv run python scripts/positive_control_policy.py      # 策略函数（含 ContextBench 黄金回放）
+    uv run python scripts/positive_control_cb.py          # ContextBench 设置
+    uv run python scripts/positive_control_v03.py         # v0.3（没有代码仓库实验的数据时整体标为跳过）
+    uv run python scripts/positive_control.py             # v0.2（同上）
+
+    # 本地栈（真实模型时花额度）
+    uv run python scripts/lh_prepare_tokenizer.py <分词器>   # 部署时准备计数器的文件
+    uv run python scripts/bcp_prepare.py ...                # 建索引、密封题目、划分、题目串
+    uv run python scripts/lh_run.py --run <名> --arm <组> --split dev --batch-tokens <上限>
+    uv run python scripts/lh_judge.py --run <名> --arm <组> --token-cap <上限>
+    uv run python scripts/slurm_render.py                   # 由配置生成 slurm 提交脚本
+
+    # ContextBench（花额度）
+    uv run python scripts/cb_run.py ...        uv run python scripts/cb_evolve.py ...
+
+## 目录
+
+    configs/      site.yaml（本机设置）、sandbox.yaml、contextbench.yaml、bcp.yaml、lh_*（本地栈）、cb_*（ContextBench）
+    src/orchestra/    沙盒（Landlock、网络拦截、越界扫描），复制自 AdaMAS
+    src/adamas_unit/  v0.2，冻结
+    src/survival/     v0.3、ContextBench 设置、lh/（本地栈）
+    scripts/      入口与正对照
+    deploy/slurm/ 提交脚本模板
+    tests/        单元测试；fixtures/bcp_mini 是自造的测试夹具，不是真实数据
+    docs/         设计、结果、方案原文
+    sealed/、outputs/   不进仓库

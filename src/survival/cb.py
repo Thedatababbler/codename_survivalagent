@@ -158,8 +158,14 @@ def check_seed(seed: int) -> None:
 
 def check_level(family: str, level: str) -> None:
     allowed = config()["levels"].get(family)
-    if allowed is None or level not in allowed:
+    if allowed is None or (level not in allowed and level not in custom_levels(family)):
         raise ContextBenchError(f"{family} {level}: not one of the levels in use ({', '.join(allowed or [])})")
+
+
+def custom_levels(family: str) -> dict[str, dict[str, Any]]:
+    """Levels of our own between the paper's (user decision 2026-12-01): {name: the knobs that differ from the
+    family's fixed ones}. A name the paper's levels file also has is refused."""
+    return dict(((config().get("custom_levels") or {}).get(family)) or {})
 
 
 def instance(family: str, level: str, seed: int, *, generate: bool = True) -> Instance:
@@ -180,13 +186,23 @@ def instance(family: str, level: str, seed: int, *, generate: bool = True) -> In
 
     mod = importlib.import_module(f"contextbench.tasks.{family}.generate")
     levels = load_config()
-    result = mod.generate(**resolve_level(levels, family, level), seed=int(seed))
+    custom = custom_levels(family).get(level)
+    if custom is not None:
+        from contextbench.levels import level_knobs
+        if any(e.get("name") == level for e in levels["families"][family].get("levels") or []):
+            raise ContextBenchError(f"{family} {level}: a level of our own may not take the name of one of the paper's")
+        entry = {"name": level, **custom}
+        knobs = level_knobs(levels["families"][family], entry)
+    else:
+        entry = level_entry(levels, family, level)
+        knobs = resolve_level(levels, family, level)
+    result = mod.generate(**knobs, seed=int(seed))
     d.mkdir(mode=0o700, exist_ok=True)
     mod.write_outputs(d, result)
     gold = json.loads((d / "gold.json").read_text(encoding="utf-8"))
     (d / "instruction.md").write_text(mod.instruction(gold, delivery="bash"), encoding="utf-8")
     b, r = budget()
-    verdict = feasibility.evaluate(d, b, r, int(config()["prompt_tokens"]), level_regime(level_entry(levels, family, level)))
+    verdict = feasibility.evaluate(d, b, r, int(config()["prompt_tokens"]), level_regime(entry))
     if not verdict.get("feasible"):
         raise ContextBenchError(f"{d.name}: not feasible at budget {b}: {feasibility.format_verdict(verdict)}")
     recs = inst.records()

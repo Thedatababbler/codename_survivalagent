@@ -49,6 +49,8 @@ def main() -> int:
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--parallel", type=int, default=1, help="runs at a time (each a process of its own)")
     ap.add_argument("--min-cap", type=int, default=5_000_000, help="with --parallel: no run starts with a smaller cap than this")
+    ap.add_argument("--handoff", action="store_true", help="the unified interface with handing off (docs/CONTEXTBENCH.md section 27): "
+                    "sub-agents may be started, the readout carries the cost of a step, every model needs a price")
     ap.add_argument("--rep-offset", type=int, default=0, help=argparse.SUPPRESS)
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -68,9 +70,12 @@ def main() -> int:
             stop = f"batch cap reached ({used} of {a.batch_tokens})"
             break
         cap = min(a.tokens, a.batch_tokens - used) if a.batch_tokens else a.tokens    # a run never takes the batch past its cap
-        r = RUN.run(fam, lv, seed, arm=a.arm, round_id=a.round, cfg=RUN.RunConfig(tokens=cap, seconds=a.seconds),
+        import os
+        from survival import cost as COST
+        name = os.environ.get("UNIT_MODEL") or "gpt-5.6-luna"      # as adamas_unit.model: executor and summaries use one model
+        r = RUN.run(fam, lv, seed, arm=a.arm, round_id=a.round, cfg=RUN.RunConfig(tokens=cap, seconds=a.seconds, handoff=a.handoff),
                     agent_model=agent_model, complete=complete, skills=skills, skills_id="" if a.arm == "none" else a.skills_id,
-                    rep=rep)
+                    rep=rep, models={"executor": name, "summary": name}, prices=COST.load() if a.handoff else None)
         run_dir = RUN.OUT / a.round / r["run"]
         s = breach.scan_run(run_dir, run_id=f"cb-{a.round}-{r['run']}")
         scans.append(s)
@@ -83,6 +88,8 @@ def main() -> int:
                 **{k: r["counts"][k] for k in ("calls", "compactions", "rollbacks", "truncations", "reminders", "format_hints")},
                 "peak_o200k": r["context"]["peak_o200k"], "served_per_o200k": r["context"]["served_per_o200k"],
                 "graded_from": r["graded_from"], "void": s["void"], "warning": s["warning"], "critical": s["critical"],
+                "cost": (r.get("cost") or {}).get("total"), "handoffs": (r.get("handoff") or {}).get("handoffs"),
+                "handoffs_failed": (r.get("handoff") or {}).get("handoffs_failed"),
                 "wall_seconds": r["wall_seconds"]}
         print(json.dumps(line), flush=True)
         with (RUN.OUT / a.round / "runs.jsonl").open("a", encoding="utf-8") as fh:
@@ -154,7 +161,7 @@ def parallel(a, jobs) -> int:
             log = (rdir / "logs" / f"{len(jobs) - len(queue):02d}-{fam}-{lv}-rep{rep}.log").open("w", encoding="utf-8")
             cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--round", a.round, "--arm", a.arm,
                    "--run", f"{fam}:{lv}:{seed}", "--tokens", str(cap), "--seconds", str(a.seconds), "--skills", a.skills,
-                   "--skills-id", a.skills_id, "--rep-offset", str(rep)]
+                   "--skills-id", a.skills_id, "--rep-offset", str(rep), *(["--handoff"] if a.handoff else [])]
             running.append({"proc": subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT)),
                             "spec": (fam, lv, seed, rep), "cap": cap, "log": log})
             print(f"started {fam}:{lv} rep {rep} with cap {cap} (pid {running[-1]['proc'].pid})", flush=True)

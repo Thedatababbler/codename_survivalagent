@@ -12,6 +12,19 @@
 #
 # With every price 1 a cost is a token count and every budget is a token budget.
 #
-# EMPTY UNTIL THE USER CONFIRMS IT: a run of a model that has no entry does not start.
+# CONFIRMED BY THE USER 2026-12-02 AND LOCKED: not to be changed while an experiment that started with it runs.
+# The prices were read from the official page through a web-to-text conversion and were NOT checked line by line
+# against the original page (价格经网页转换读取，未逐行核对原页). The discount for cached input is not part of the
+# rule (one input price, one output price).
 unit: "USD per million tokens (a cost is then in millionths of a dollar)"
-models: {}
+models:
+  gpt-5.6-luna: {input: 0.2, output: 1.2, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-5.6-terra: {input: 2.0, output: 12.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-5.6-sol: {input: 5.0, output: 30.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6-luna: {input: 0.1, output: 0.5, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6-sol: {input: 2.0, output: 10.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6-astra: {input: 10.0, output: 50.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6.1-terra: {input: 1.0, output: 5.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6.1-sol: {input: 2.0, output: 10.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6.2-sol: {input: 2.0, output: 10.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  gpt-6.2-astra: {input: 8.0, output: 40.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}

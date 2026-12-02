@@ -28,9 +28,12 @@ handoff:
   max_handoffs: 8                 # per run; recorded, and the pool is a safety limit
   # the sub-agent's model: a role as in configs/site.yaml (model.roles); `model` is the user's to set, and it needs
   # an entry in the price list
-  subagent: {backend: proxy, model: "", tokenizer: "tiktoken:o200k_base", sampling: {}, max_output_tokens: 2048}
+  subagent: {backend: proxy, model: gpt-5.6-luna, tokenizer: "tiktoken:o200k_base", sampling: {}, max_output_tokens: 2048}
   # what tools.spawn(model=<key>) may name besides the default: {key: {model: <name>}}; the user's list
-  subagent_models: {}
+  # user decision 2026-12-02 (e6): the default above, a cheaper one and a stronger one
+  subagent_models:
+    cheap: {model: gpt-6-luna}
+    strong: {model: gpt-6.1-terra}
   sub_max_steps: 12               # the most steps tools.spawn may give
   sub_max_window: 0               # the largest window of a sub-agent (0: the executor's usable window)
   sub_max_budget: 0               # the largest cost of one sub-agent, in the unit of the price list (0: only the share below)

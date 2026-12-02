@@ -258,11 +258,21 @@ def digest(result: dict[str, Any]) -> dict[str, Any]:
             # figures only: the sentence on how tokens were counted and the unit's wording stay in result.json
             "cost": None if r.get("cost") is None else {k: ({x: y for x, y in v.items() if x != "unit"} if k == "prices" and v else v)
                                                         for k, v in r["cost"].items() if k != "counted_with"},
-            "handoff": r.get("handoff"), "observe": r.get("observe"),
+            "handoff": r.get("handoff"), "observe": r.get("observe"), "compaction_series": r.get("compaction_series"),
             "planner_fired": [{"skill": f["skill"], "action": f["action"], "context": f["state"]["context"], "tick": f["tick"]}
                               for f in r["planner_fired"]],
             "events": [{k: e[k] for k in ("event", "call", "ops", "why", "from_memory", "dropped", "kept_turns", "kept_tokens", "summary_share") if k in e} for e in r["events"]],
             "trace": [[t["call"], t["ops"], round(t["context"] / r["context"]["window"], 3)] for t in r["trace"]]}
+
+
+def summaries_at_limit(log: Path) -> int:
+    """Summary calls whose reply reached the length they were allowed (the server's completion tokens)."""
+    n = 0
+    for line in (log.read_text(encoding="utf-8").splitlines() if log.is_file() else []):
+        x = json.loads(line)
+        if x.get("max_tokens") and x.get("tries") and int(x["tries"][-1].get("completion_tokens") or 0) >= int(x["max_tokens"]):
+            n += 1
+    return n
 
 
 def cost_record(book: Any, sub_client: Any, prices: Any) -> dict[str, Any]:
@@ -456,6 +466,11 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
               "handoff": None if policy is None else {k: v for k, v in policy.record_new().items() if k != "observe"},
               "observe": None if policy is None else policy.record_new()["observe"],
               "models": models,
+              # per compaction, in order (figures only; user decision 2026-12-02, e6): the two copying figures and the
+              # share of the window the summaries took; how many summary calls ended at their length limit
+              "compaction_series": {"first": [x.get("first") for x in skept], "resummary": [x.get("resummary") for x in skept],
+                                    "summary_share": list(policy.summary_shares) if policy is not None else [],
+                                    "summarize_at_limit": summaries_at_limit(run_dir / "summaries.jsonl")},
               "config": cfg.__dict__, "contextbench_commit": CB.config()["commit"], "wall_seconds": round(time.time() - t0, 1)}
     (run_dir / "result.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
     (run_dir / "digest.json").write_text(json.dumps(digest(result), indent=1, default=str), encoding="utf-8")

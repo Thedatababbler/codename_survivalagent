@@ -53,7 +53,7 @@
 - BrowseComp-Plus 的真实数据：没有下载过；上游的提交号、文件名、规模、裁判提示的占位符都来自一次网页调研，没有逐项复核；
 - 代理后端在本地栈里的真实调用（只走过它的配置检查）；
 - 本地栈的进化程序：**没有写**（`both_evolved` 现在与 `both_fixed` 相同）；
-- 本地模型的测价脚本：没有写（方法在 `docs/LOCAL_STACK.md` §10）；价目表 `configs/prices.yaml` 是空的。
+- 本地模型的测价脚本：没有写（方法在 `docs/LOCAL_STACK.md` §10）；价目表 `configs/prices.yaml` 里只有 API 模型的价格（用户 2026-12-02 确认并锁定；价格经网页转换读取，未逐行核对原页），没有本地模型的。
 
 ## C. 留给你做的事（按顺序；每做完一组停下回报）
 
@@ -93,7 +93,7 @@
 | **`isolation`** | 站点配置 | 未指定 |
 | 第 3 项收紧方案、第 6 项新增的可读路径 | — | 待报 |
 | 执行者、子智能体、总结、裁判各用什么模型；子智能体可选的模型表 | `model.roles.*`、`model.subagent_models` | 全空 |
-| 价目表（每个模型的输入、输出单价与来源） | `configs/prices.yaml` | 空 |
+| 本地模型的价格（每个模型的输入、输出单价与来源）；已锁定的 API 模型价格不要动 | `configs/prices.yaml` | 没有本地模型 |
 | 窗口大小 | `configs/lh_run.yaml` `run.window` | 16384（占位） |
 | 每题额度（以成本计）、题目串长度与总额度 | `run.task_budget`、`--chain`、`run.session_budget` | 200,000（占位）；未定 |
 | 子智能体的上限 | `run.sub_max_steps`、`sub_max_window`、`sub_max_budget`、`sub_budget_share` | 20、同执行者、无、0.5 |

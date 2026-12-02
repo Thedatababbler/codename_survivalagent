@@ -309,22 +309,23 @@ def user_message(texts: dict[str, str], note: str, history: list[dict[str, Any]]
     return "\n".join(parts)
 
 
-def propose(complete: Complete, texts: dict[str, str], note: str, history: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+def propose(complete: Complete, texts: dict[str, str], note: str, history: list[dict[str, Any]], system: str = "",
+            functions: tuple[str, ...] = FUNCTIONS) -> dict[str, Any]:
     """One proposal: the first answer and at most ``REPROPOSALS`` more, each after the problems of the one before.
     ``rewrites``: {document: new text}, empty when dropped; ``functions``: the names of the functions rewritten.
     ``replies``: the evolver's answers as they came (kept by the caller outside every working directory)."""
-    msgs = [{"role": "system", "content": system or system_prompt()}, {"role": "user", "content": user_message(texts, note, history)}]
+    msgs = [{"role": "system", "content": system or system_prompt()}, {"role": "user", "content": user_message(texts, note, history, functions)}]
     tokens, tries = {"prompt": 0, "completion": 0}, []
     prop: dict[str, Any] = {"analysis": "", "prediction": {}}
     replies: list[str] = []
-    cur = current_functions(texts)
+    cur = current_functions(texts, functions)
     for attempt in range(1, REPROPOSALS + 2):
         text, p, c = complete(msgs)
         replies.append(text)
         tokens["prompt"] += p
         tokens["completion"] += c
         prop = parse_function_proposal(text)
-        ok, problems = validate(prop, cur)
+        ok, problems = validate(prop, cur, functions)
         tries.append({"attempt": attempt, "problems": problems, "rewritten": [n for n, _ in prop["functions"]]})
         if not problems and ok:
             return {"rewrites": splice(texts, ok), "functions": sorted(ok), "analysis": prop["analysis"], "prediction": prop["prediction"],

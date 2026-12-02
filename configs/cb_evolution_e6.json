@@ -1,0 +1,15 @@
+{
+ "_comment": "Evolution e6 (user decisions 2026-12-02, docs/survival_local_handoff.md sections 7.5 and 8). The unified interface with handing off; the parent is e5's g06 (configs/cb_skills_e6_parent). `earlier_largest_run`: the largest run of each level measured before e6 (prompt tokens: probe-e K6-C36 720249, probe-e K8-C48 1037743, e5 R4000 1922062); a run's cap is 1.3 x that until the parent's baseline is measured.",
+ "settings": {
+  "family": "needle_retention", "level": "K6-C36", "seeds": [1001, 1002, 1003], "baseline_reps": 2,
+  "hard_level": "K8-C48", "hard_seeds": [1001, 1002],
+  "check_family": "kv_store", "check_level": "R4000", "check_seeds": [1001, 1002], "check_floor": 0.85,
+  "gate1_margin": 0.15, "seed_drop": 0.15, "baseline_stop": 0.80, "patience": 5,
+  "fallback_share": 0.20, "handoff_min": 4, "cap_factor": 1.3, "max_tokens": 50000000
+ },
+ "earlier_largest_run": {"K6-C36": 720249, "K8-C48": 1037743, "R4000": 1922062},
+ "parallel": 4,
+ "models": {"executor": "gpt-5.6-luna", "summary": "gpt-5.6-luna"},
+ "evolver": {"backend": "proxy", "model": "gpt-6.2-sol", "tokenizer": "tiktoken:o200k_base", "sampling": {}, "max_output_tokens": 16000},
+ "evolver_fallback_model": "gpt-5.6-luna"
+}

@@ -76,6 +76,8 @@ PI0_SHA256 = {
 }
 
 DECIDES_PER_CALL = 3                # decide is asked at most this often before one model call; each action at most once
+SAMPLES = "policy_samples.jsonl"     # the arguments of some calls of a run, for trial runs (survival.cb_trial)
+SAMPLE_LIMIT = {"decide": 120, "remind": 40, "compact": 64, "observe": 4, "handoff": 0}
 TIMEOUT = {"decide": 10.0, "remind": 10.0, "compact": 30.0, "observe": 10.0, "handoff": 30.0}   # seconds, not counting summaries and sub-agents
 MEMORY_MB = 512
 SUMMARIZE_CALLS = 4                 # per compact
@@ -535,6 +537,23 @@ class Policy:
         self.rolled_back = False
         self.step_state: dict[str, Any] = {}
         self._instr_ok: dict[str, str] = {}
+        self._sampled = {n: 0 for n in ALL}             # the arguments of some calls, kept for trial runs (cb_trial)
+
+    def _sample(self, fn: str, row: dict[str, Any]) -> None:
+        """Keeps what a call of ``fn`` was given, in ``policy_samples.jsonl`` of the run directory: every ``decide``
+        and ``remind`` up to a limit, the 1st, 2nd, 4th, 8th ... ``compact``, the first outputs of ``observe``. The file
+        is read by nothing in a run; a later evolution tries a candidate's functions on it before they are written
+        (``survival.cb_trial``, user decision 2026-12-03). It holds the context, so it is not for an evolver."""
+        self._sampled[fn] += 1
+        n = self._sampled[fn]
+        if n > SAMPLE_LIMIT[fn] or (fn == "compact" and n & (n - 1)):
+            return
+        try:
+            line = json.dumps({"fn": fn, "n": n, **row})
+        except (TypeError, ValueError):
+            return
+        with (self.run_dir / SAMPLES).open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
 
     def close(self) -> None:
         if self.child is not None:
@@ -611,6 +630,7 @@ class Policy:
         done: list[str] = []
         for _ in range(DECIDES_PER_CALL):
             st = self.state(agent, done)
+            self._sample("decide", {"state": st})
             try:
                 a = self._run("decide", {"state": st})
                 if a not in ACTIONS:
@@ -709,6 +729,8 @@ class Policy:
         shown = view(agent.messages)
         st = self.state(agent, ["compact"])
         new, spent = None, {"p": 0, "c": 0, "summaries": [], "counts": 0}
+        if not program:
+            self._sample("compact", {"state": st, "messages": agent.messages})
         try:
             if program:
                 raise Failure("program")
@@ -773,6 +795,8 @@ class Policy:
         from survival.lh import policy as LH
 
         text = output
+        if self._sampled["observe"] < SAMPLE_LIMIT["observe"]:
+            self._sample("observe", {"state": self.state(agent, []), "output": output})
         if self.sources["observe"].strip() != self.pi0_sources["observe"].strip():
             try:
                 text, reason = LH.check_observe(output, self._run("observe", {"output": output, "state": self.state(agent, [])}))
@@ -834,6 +858,7 @@ class Policy:
         """The text for the executor after ``decide`` said "remind", or after a compaction was done
         (``state["just_compacted"]``). The figures of a placeholder are the readout's."""
         st = self.state(agent, [act.kind], just_compacted=act.kind == "compact")
+        self._sample("remind", {"state": st})
         try:
             text, reason = check_remind(self._run("remind", {"state": st}))
             if reason:

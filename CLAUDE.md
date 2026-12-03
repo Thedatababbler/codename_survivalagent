@@ -71,6 +71,7 @@ started and no workspace code may be run in this project. Section format of rule
 - 正对照：改动这一设置的任何部分后先跑 `uv run python scripts/positive_control_cb.py` 和 `uv run python scripts/positive_control_policy.py`（都不花额度）；改了 `src/survival/agents.py` 或 `src/survival/skills.py` 还要跑 v0.3 的正对照。
 - 统一接口（2026-12-02，`docs/CONTEXTBENCH.md` §27）：skill 文档可再带 `observe`、`handoff` 两个函数，没有时用固定的空实现。`RunConfig.handoff` 默认关，关着时运行与以前逐字一致（黄金回放）；打开时才能启动子智能体，读数多一项"下一步成本"。成本只记录、不设硬上限。π_0 的固定副本现在是五个文件，哈希都锁在 `cb_policy.py`。π_0 文档与 e6 父代里的两个空函数由 `scripts/cb_build_unified.py` 生成，不要手改。
 - 进化 e6（2026-12-02，`docs/CONTEXTBENCH.md` §28）：两关评估、父代是 e5 的 g06，代码 `src/survival/cb_e6.py`，正对照 `scripts/positive_control_e6.py`。从固定提交、在独立工作目录 `/root/projects/survival-e6` 运行，**运行期间不得更新该目录的代码**；价目表已锁定，不得修改。不得使用 K8-C60、2001 以上的种子、3001–3002。
+- e6 的结果与检验（2026-12-03，`docs/CONTEXTBENCH.md` §29–§30）：e6 已结束，最佳是 g01（`configs/cb_skills_e6_g01`，不要手改）。候选函数写入前先"试运行"（`src/survival/cb_trial.py`）：在此前运行存下的真实调用上各跑一次，输出检查不过即退回进化者。每次运行在运行目录里写 `policy_samples.jsonl`（含上下文原文：不进 git、不复制、不给进化者）。对照组"知情总结" `configs/cb_skills_informed` 由 `scripts/cb_build_informed_summary.py` 生成，不要手改。检验 `scripts/cb_test_e6.py`（K8-C60、种子 2001–2003）只跑一次；**跑完即停，不开始新的进化**。
 - 运行：`scripts/cb_run.py`。花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。
 
 ## 本地栈：折叠与交接（2026-12-02 起，分支 `local-handoff`）

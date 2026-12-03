@@ -18,7 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import cb_policy_golden as G  # noqa: E402
+from orchestra.sandbox.guard import require_sandbox  # noqa: E402
+from survival import cb as CB  # noqa: E402
 from survival import cb_e6 as E6  # noqa: E402
+from survival import cb_trial as TRIAL  # noqa: E402
 from survival import cb_evolve as EVO  # noqa: E402
 from survival import cb_policy as POLICY  # noqa: E402
 from survival import cost as COST  # noqa: E402
@@ -26,6 +32,13 @@ from survival import interface_doc as DOC  # noqa: E402
 from survival.skills import load_skillset  # noqa: E402
 
 PARENT = ROOT / "configs" / "cb_skills_e6_parent"
+G01 = ROOT / "configs" / "cb_skills_e6_g01"
+G05_DECIDE = (ROOT / "tests" / "data" / "e6_g05_decide.py").read_text(encoding="utf-8")     # e6's g05 as the evolver sent it
+# passes every check of its text; what it returns is over the window at every call
+FN_COMPACT_BIG = """def compact(messages, state, tools):
+    filler = tools.summarize("x", "Summarise the conversation so far.", 100)
+    return messages[:2] + [{"summary": True, "content": filler}] + messages[2:] + [{"summary": True, "content": filler}]
+"""
 U = COST.units
 PRICES = COST.Prices({"m-exec": (U(0.2), U(1.2)), "m-cheap": (U(0.1), U(0.5)), "m-strong": (U(1), U(5))}, sha256="control:e6", unit="control units")
 MODELS = {"executor": "m-exec", "summary": "m-exec", "subagent": "m-exec", "subagent_models": {"cheap": "m-cheap", "strong": "m-strong"}}
@@ -81,7 +94,7 @@ def main() -> int:
     checks: dict[str, bool] = {}
     notes: dict[str, object] = {}
     try:
-        def evolution(name: str, plan: dict, replies: list[str], settings: dict | None = None, earlier=None, prices=PRICES):
+        def evolution(name: str, plan: dict, replies: list[str], settings: dict | None = None, earlier=None, prices=PRICES, trial=None):
             """``plan``: {(combination, level): [reward per seed in order, per batch]} or a callable; unknown: 0.3."""
             batches: list[tuple] = []
             asked: list[list[dict]] = []
@@ -104,7 +117,7 @@ def main() -> int:
                 asked.append(msgs)
                 return next(it), 9000, 1500
             evo = E6.E6(work / name, run_batch=run_batch, complete=complete, parent_skills=PARENT, prices=prices, models=MODELS, limits=LIMITS,
-                        settings=settings, earlier=earlier, log=lambda t: None)
+                        settings=settings, earlier=earlier, log=lambda t: None, trial=trial)
             return evo, batches, asked
 
         good = lambda n: reply([("decide", FN_DECIDE.format(n=n))])  # noqa: E731
@@ -246,6 +259,75 @@ def main() -> int:
         checks["the evolver's calls are counted apart (calls, input and output tokens) and are no part of the runs' tokens"] = (
             evo.state["evolver"] == {"calls": 2, "input_tokens": 18000, "output_tokens": 3000}
             and evo.used_tokens() == sum(r["prompt_tokens"] for c in evo.state["combos"].values() for rs in c["runs"].values() for r in rs))
+
+        # ---- the test after e6: its settings and the arithmetic of its report (scripts/cb_test_e6.py)
+        import cb_test_e6 as TEST
+        tcfg = json.loads(TEST.CONFIG.read_text())
+        rows = [{"group": g, "seed": s, "score": v} for g, sc in {"pi0": {2001: [0.2, 0.4], 2002: [0.5, 0.5], 2003: [0.1, 0.3]},
+                                                                      "e6-g01": {2001: [1.0, 0.8], 2002: [0.9, 0.7], 2003: [0.6, 0.6]},
+                                                                      "none": {2001: [0.0], 2002: [0.1]}}.items() for s, vs in sc.items() for v in vs]
+        pd = TEST.paired(rows, "e6-g01", "pi0", [2001, 2002, 2003])
+        pn = TEST.paired(rows, "none", "pi0", [2001, 2002, 2003])
+        notes["test: paired difference of the made-up rows"] = pd
+        checks["the test after e6: the test level and the test seeds, six groups (the group without management once per seed, the others twice), all five managing groups on the same arm and path, first pi_0 and g01, a cap of the whole and no level or seed of the evolution"] = (
+            (tcfg["family"], tcfg["level"], tcfg["seeds"]) == ("needle_retention", "K8-C60", [2001, 2002, 2003])
+            and [(g["name"], g["reps"]) for g in tcfg["groups"]] == [("pi0", 2), ("e6-g01", 2), ("informed", 2), ("manual", 2), ("e4-g03", 2), ("none", 1)]
+            and all(g["arm"] == ("none" if g["name"] == "none" else "evolved") for g in tcfg["groups"])
+            and all((ROOT / g["skills"]).is_dir() for g in tcfg["groups"] if g["skills"]) and tcfg["first"] == ["pi0", "e6-g01"]
+            and tcfg["max_tokens"] == 65_000_000 and tcfg["cap_factor"] == 1.3
+            and [(x["family"], x["level"]) for x in tcfg["regression"]["runs"]] == [("log_triage", "L6400"), ("sudoku_sketchpad", "t100")] and tcfg["regression"]["seed"] == 2001)
+        checks["... its report pairs the groups by seed (a seed's score is the mean of its runs): the difference per seed, their mean, the standard error and the 95% interval of n - 1 degrees of freedom; a seed one group did not run is left out and counted"] = (
+            pd["pairs"] == 3 and pd["by_seed"] == {2001: 0.6, 2002: 0.3, 2003: 0.4} and pd["mean"] == 0.4333 and pd["standard_error"] == 0.0882
+            and pd["interval_95"] == [0.0538, 0.8128] and pn["pairs"] == 2 and pn["by_seed"] == {2001: -0.3, 2002: -0.4})
+
+        # ---- the trial run before a proposal is written (user decision 2026-12-03)
+        require_sandbox("positive control e6: trial runs")
+        CB.ensure()
+        (ROOT / "outputs" / "sandbox").mkdir(parents=True, exist_ok=True)
+        sroot = Path(tempfile.mkdtemp(prefix="pc-e6-trial-", dir=ROOT / "outputs" / "sandbox"))
+        try:
+            for fam, lv in (("needle_retention", "K4-C24"), ("kv_store", "R1000")):      # scripted runs: no model, nothing spent
+                G.one(fam, lv, load_skillset(G01), sroot)
+            dirs = sorted(d for d in (sroot / "golden").glob("r*"))
+            samples = TRIAL.load(dirs)
+            have = {n: sum(len(x[n]) for x in samples) for n in POLICY.ALL}
+            notes["trial samples"] = have
+            checks["a run keeps what some calls of its functions were given (every decide and remind up to a limit, the 1st, 2nd, 4th, 8th ... compact with the context as it was, the first outputs for observe); the file is read by nothing in a run"] = (
+                len(samples) == 2 and have["decide"] > 20 and have["compact"] >= 2 and have["remind"] >= 1 and have["observe"] >= 1
+                and all(isinstance(r["messages"], list) and r["messages"][0]["role"] == "system" for x in samples for r in x["compact"]))
+            par, g01 = POLICY.functions_of(load_skillset(PARENT)), POLICY.functions_of(load_skillset(G01))
+            checks["trial run: the parent's five functions and g01's pass on the recorded calls (compact and handoff with a stand-in for the summary and the sub-agent; no model is called)"] = (
+                TRIAL.run(par, list(POLICY.ALL), samples) == [] and TRIAL.run(g01, list(POLICY.ALL), samples) == [])
+            bad5 = TRIAL.run({**g01, "decide": G05_DECIDE}, ["decide"], samples)
+            notes["trial of e6 g05"] = bad5
+            checks["trial run: e6's g05 `decide` passes every check of its text (as it did on 2026-12-02) and is stopped by the trial before it is written: it keeps a truth value in scratch, which the output check of a run refuses at every call"] = (
+                POLICY.function_problems("decide", G05_DECIDE, EVO.FORBIDDEN) == [] and len(bad5) == 1 and bad5[0].startswith("decide: failed a trial run")
+                and "scratch: only texts and numbers may be kept" in bad5[0])
+            fixed5 = G05_DECIDE.replace("scratch[\"steady_growth\"] = (", "scratch[\"steady_growth\"] = int(")
+            checks["... and the same function with a number in place of the truth value passes (the trial refuses what a run would refuse, nothing more)"] = (
+                fixed5 != G05_DECIDE and TRIAL.run({**g01, "decide": fixed5}, ["decide"], samples) == [])
+            big = TRIAL.run({**g01, "compact": FN_COMPACT_BIG}, ["compact"], samples)
+            notes["trial of an oversized compact"] = big
+            checks["trial run: a `compact` whose text passes and whose result breaks a rule of a compaction is stopped as well; the evolver is told the function, the check and the count, and no text of a context"] = (
+                POLICY.function_problems("compact", FN_COMPACT_BIG, EVO.FORBIDDEN) == [] and len(big) == 1 and "rule" in big[0]
+                and "zebra" not in big[0] and len(big[0]) < 400)
+            trial = lambda parent, src, ch: TRIAL.run(src, ch, samples)  # noqa: E731
+            bad_reply = reply([("decide", G05_DECIDE)])
+            evo, batches, asked = evolution("trial-a", {}, [bad_reply, good(1)], trial=trial)
+            evo.baseline(EARLIER)
+            n0 = len(batches)
+            rec = evo.generation()
+            checks["in the loop: a proposal that fails the trial is returned to the evolver once with the problem (the one return of a generation), and the corrected proposal is then evaluated"] = (
+                len(rec["tries"]) == 2 and "trial run" in rec["tries"][0]["problems"][0] and rec["tries"][1]["problems"] == []
+                and len(batches) > n0 and "failed a trial run" in asked[-1][-1]["content"])
+            evo, batches, asked = evolution("trial-b", {}, [bad_reply, bad_reply], trial=trial)
+            evo.baseline(EARLIER)
+            n0 = len(batches)
+            rec = evo.generation()
+            checks["... and one that fails it twice is dropped: nothing is written and no run is spent on it"] = (
+                rec["outcome"].startswith("dropped") and len(batches) == n0 and not evo.skills_dir("g01").exists())
+        finally:
+            shutil.rmtree(sroot, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k, v in checks.items():

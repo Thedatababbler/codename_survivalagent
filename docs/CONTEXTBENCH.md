@@ -1003,3 +1003,230 @@ e6 的两关评估循环见 §28。
 隔离方式是本机现有的 `separate_user`。
 
 **与此前结果比较时注意**：交接打开后读数多一项，执行者输入与 e5、探测不完全相同；e6 内部父代与子代同一设置。
+
+## 29. 进化 e6 的结果（2026-12-02；用户 2026-12-03 决定：e6 到此为止）
+
+**结论**：父代（e5 的 g06）在 K6-C36 上均分 0.403；第 1 代只改了 `compact`，10 次运行全部 1.000，进入前沿（`g01`，保存在 `configs/cb_skills_e6_g01`）。
+之后 K6-C36 已到顶，第 2–4 代都在第一关被否；第 5 代的函数在运行时全部退回 π_0，循环按停止条件停下。五个函数里只有 `compact` 被改过并接受；
+`observe`、`handoff` 没有被进化者动过，整场交接 0 次——**真实模型上的子智能体路径在 e6 里没有得到任何数据**。
+
+**运行**：提交 `b83941e`，工作目录 `/root/projects/survival-e6`，2026-12-02 05:19–09:2x UTC。28 次运行、1089 条命令，WARNING 0、CRITICAL 0，无作废。
+
+### 29.1 各代
+
+| 代 | 改的函数 | 结果 | K6-C36 得分（种子 1001 / 1002 / 1003） | 本代提示 token | 本代成本（百万分之一美元） |
+|---|---|---|---|---|---|
+| 父代 g06（`p0`） | — | 基线，两次：0.389、0.694 / 0.389、0.389 / 0.278、0.278；均分 **0.403** | 0.542 / 0.389 / 0.278 | 约 414 万 | 约 94 万 |
+| g01 | `compact` | **接受，进入前沿** | 第一关 1.000 / 1.000 / 1.000；第二关 1.000 / 1.000 / 1.000 | 1202 万 | 344 万 |
+| g02 | `remind` | 第一关被否（平均提高 −0.002） | 1.000 / 0.995 / 1.000 | 226 万 | 47 万 |
+| g03 | `decide` | 第一关被否（−0.002） | 0.995 / 1.000 / 1.000 | 约 226 万 | 约 47 万 |
+| g04 | `decide`、`remind` | 第一关被否（0.000） | 1.000 / 1.000 / 1.000 | 225 万 | 47 万 |
+| g05 | `decide` | **停止**：195 次函数调用里 108 次退回 π_0（超过 20%） | 0.995 / 1.000 / 1.000（实际跑的是 π_0 的 `decide` + g01 的 `compact`，不代表候选） | 225 万 | 47 万 |
+
+g01 的其余运行：K8-C48 种子 1001、1002 各 1.000（只记录）；存取键值 R4000 种子 1001、1002 各 1.000（不退步检查，下限 0.85）。
+全程 2380 万提示 token（上限 5000 万）。进化者 5 次调用，输入 6.8 万、输出 0.3 万 token，另记。
+
+每次运行的用量：K6-C36 父代 68–70 万提示 token、8 次压缩、成本 15.5–16.0 万；g01 73–74 万、9–10 次压缩、成本 15.4–15.8 万。K8-C48（g01）110–112 万、19 次压缩、成本 26–28 万。
+R4000（g01）203–213 万、39–40 次压缩、成本 96–102 万。
+
+进化者对 g01 的预测与实际：质量升（实际升）；成本降（实际持平）；压缩次数不变（实际 8 → 9–10）；再总结保留率最小值升（实际 0.024，与父代 0.00–0.04 相当——
+这个数字在 g01 的运行里仍有一次很低，在 g02–g05 的运行里是 1.0）。
+
+### 29.2 g01 相对父代 g06 改了什么
+
+只有 `compact` 不同；`decide`、`remind`、`observe`、`handoff` 与父代逐字相同。父代的 `compact` 32 行，g01 的 101 行。按父代的行号：
+
+| 父代的行 | 父代做什么 | g01 改成什么 |
+|---|---|---|
+| 2–12（保留多少） | 从最后往前数助手轮次，保留不超过窗口 25% 的最近若干轮（至少 1 轮） | 从最后往前累加 token，切点取"不晚于待答操作、是助手消息、不是摘要"的位置里，后缀不超过窗口 **22%** 的最早一个（没有就取最近一个）；找不到切点就不压缩 |
+| 13（要总结的材料） | 切点之前的全部消息，**连同上一次的摘要一起**交给总结调用，每次重新写成一份 | 切点之前分成两类：已有的摘要（`archive`）**原样保留，不再重写**；新的对话（`fresh`）才去总结。没有新对话就不压缩 |
+| 14–19（总结指示） | "把被换出的部分压成一份合并的、事实密集的记录……同时使用已有记录与新对话，去重……" | 换成新的一段（见全文）：把原始任务当作**挑选标准**而不是要执行的请求；任务明确要求保留的、后续操作或评分需要的，逐项全部保留；措辞或字面数据要紧时逐字照抄；"这份记录接在更早的记录之后"，不得推断缺失的历史 |
+| 24–26（把对话排成文本） | 每条前面加 `## 角色`，命令前加 `[command] ` | 改成 `角色:`，命令直接另起一行，不带前缀 |
+| 28（总结调用，1 次） | `tools.summarize(render(material), instruction, state["summary_max_tokens"])` | 新对话超过窗口 43% 时在用户消息处分成至多 3 批，每批一次调用：`tools.summarize(task + "Session material in order:\n" + render(batch), instruction, cap)`，其中 `task = "Original task:\n" + messages[1]["content"] + "\n\n"`，`cap` = 允许的最大值 |
+| —（父代没有） | — | 旧摘要的合并：旧摘要加新摘要超出限额（窗口的 46%，或 73% 减去必须保留的部分，取小）时，把**最旧的几条**（至少 2 条，至少窗口的 14% 或超出量的 2 倍）用另一段指示合并成一条：`tools.summarize(task + "Earlier records in order:\n" + …, merge_instruction, merge_cap)` |
+| 29–32（返回） | 前两条固定消息 + 一条新摘要 + 保留的轮次 | 前两条固定消息 + 旧摘要（原样或部分合并）+ 新摘要（每批一条）+ 保留的轮次；总量超过窗口 99% 时放弃这次压缩 |
+
+一句话：父代每次把"旧摘要 + 新对话"重写成一份，旧内容每压缩一次就被重新概括一次；g01 把摘要变成**只追加的记录**，旧记录不重写，只有放不下时才合并最旧的几条，
+并换了总结指示、把任务说明放在要总结的文本最前面。
+
+### 29.3 "把任务说明交给总结调用"在代码里是怎么做的
+
+- **进入哪个参数**：`tools.summarize(text, instruction, max_tokens)` 的第一个参数 `text`（要总结的文本）的开头，不是 `instruction`。写法是 `"Original task:\n" + messages[1]["content"] + "\n\n"`，后面接本批对话。
+- **是否原文**：是。`messages[1]` 是上下文里第二条固定消息，即任务说明；已核对它与实例的任务说明逐字相同（K6-C36 种子 1001：1720 个字符，429 token）。
+- **是否截断**：没有。函数没有截断它，`tools.summarize` 也不截断 `text`（只限制 `max_tokens`、调用次数和指示的措辞）。
+- **更正此前回报中的说法**：2026-12-02 的回报说 g01 的关键是"把任务说明原文交给总结调用"，这不准确。**程序本来就把任务说明原文放进每一次总结调用的用户消息里，所有组都是**
+  （`survival.cb_policy.record_text`：`# The agent's task` 一节，整段、不截断；π_0 的总结指示第二句就是"先给出智能体的任务，再给出要被替换的对话"）。
+  所以 g01 的总结调用里任务说明出现**两次**：一次在程序固定放的位置，一次在函数自己加的"Original task:"下面。g01 真正不同的是：
+  ① 总结指示要求把任务当作挑选标准、逐项逐字保留；② 旧摘要不再重写（只追加）；③ 任务说明重复一遍；④ 切点与分批的数字。
+  哪一项起作用，e6 的数据分不开；§30 的"知情总结"对照组只分离第 ③ 项。
+
+### 29.4 g01 的 `compact` 全文
+
+```python
+def compact(messages, state, tools):
+    window = state["window"]
+    pending = len(messages)
+    for i, m in enumerate(messages):
+        if m["pending"]:
+            pending = i
+            break
+
+    cut = 0
+    suffix_tokens = 0
+    for i in range(len(messages) - 1, 1, -1):
+        m = messages[i]
+        suffix_tokens = suffix_tokens + m["tokens"]
+        if i <= pending and m["role"] == "assistant" and not m["summary"]:
+            if cut == 0 or suffix_tokens <= 0.22 * window:
+                cut = i
+    if cut == 0:
+        return messages
+
+    archive = [m for m in messages[2:cut] if m["summary"]]
+    fresh = [m for m in messages[2:cut] if not m["summary"]]
+    if not fresh:
+        return messages
+
+    def render(turns):
+        parts = []
+        for m in turns:
+            text = m["content"]
+            for command in m.get("commands", []):
+                text = text + "\n" + command
+            parts.append(m["role"] + ":\n" + text)
+        return "\n\n".join(parts)
+
+    task = "Original task:\n" + messages[1]["content"] + "\n\n"
+    instruction = (
+        "Make a durable record of this portion of a continuing session. Read the original task as the "
+        "criterion for selecting information, not as a request to perform the task now. Identify what "
+        "the task explicitly requires the agent to retain and what later operations or final grading "
+        "would need. Retain every qualifying item in this portion, not merely examples, totals, or a "
+        "description of what appeared. Where wording or literal data matter, copy the complete relevant "
+        "source text verbatim, preserving case, punctuation, and order. Preserve distinctions and "
+        "repeated occurrences when they matter. Do not paraphrase exact evidence or replace it with an "
+        "acknowledgment. For evolving work, preserve actions, their outcomes, exact changes to state, "
+        "and unresolved dependencies; distinguish intended changes from completed ones. This record "
+        "will follow earlier records, so do not infer missing history or assume an earlier value "
+        "has been superseded without evidence. Omit unrelated bulk and routine acknowledgments. "
+        "Do not spend space restating the original task unless a requirement was clarified or changed."
+    )
+    batches = []
+    batch = []
+    weight = 0
+    for m in fresh:
+        if (batch and len(batches) < 2 and m["role"] == "user"
+                and weight + m["tokens"] > 0.43 * window):
+            batches.append(batch)
+            batch = []
+            weight = 0
+        batch.append(m)
+        weight = weight + m["tokens"]
+    batches.append(batch)
+
+    cap = int(min(state["summary_max_tokens"], 0.25 * window))
+    added = []
+    for batch in batches:
+        text = tools.summarize(task + "Session material in order:\n" + render(batch), instruction, cap)
+        added.append({"summary": True, "content": text})
+
+    base_size = sum([m["tokens"] for m in messages[:2] + messages[cut:]])
+    added_size = sum([tools.count_tokens(m["content"]) + 8 for m in added])
+    archive_size = sum([m["tokens"] for m in archive])
+    archive_limit = min(0.46 * window, 0.73 * window - base_size) - added_size
+
+    if archive_size > archive_limit and len(archive) >= 2:
+        excess = archive_size - archive_limit
+        count = 0
+        selected_size = 0
+        for m in archive:
+            count = count + 1
+            selected_size = selected_size + m["tokens"]
+            if count >= 2 and selected_size >= max(0.14 * window, 2 * excess):
+                break
+        merge_cap = int(min(cap, max(0.03 * window, selected_size - max(excess, 0.15 * selected_size))))
+        merge_instruction = (
+            "Consolidate the oldest portion of a continuing record using the original task to judge "
+            "relevance. Keep all evidence explicitly designated for retention. Copy exact evidence "
+            "verbatim and leave distinct occurrences distinct when the task cares about them. "
+            "Preserve chronological dependencies, precise state changes, and unresolved work. "
+            "Remove redundant narration and obsolete tentative interpretations before removing any "
+            "evidence. Do not drop a fact merely because it is old, or assume it is repeated elsewhere."
+        )
+        text = tools.summarize(
+            task + "Earlier records in order:\n" + "\n\n".join([m["content"] for m in archive[:count]]),
+            merge_instruction,
+            merge_cap
+        )
+        archive = [{"summary": True, "content": text}] + archive[count:]
+        archive_size = tools.count_tokens(text) + 8 + sum([m["tokens"] for m in archive[1:]])
+
+    if base_size + archive_size + added_size > 0.99 * window:
+        return messages
+    return messages[:2] + archive + added + messages[cut:]
+```
+
+### 29.5 第 5 代为什么停下
+
+第 5 代的 `decide` 往 `scratch` 里存了一个布尔值（`scratch["steady_growth"] = (…)`）。接口规定 `scratch` 只能存文字和数字（给进化者的说明里写明了），
+但写入前的检查只看函数的文字（语法树白名单、措辞），查不出返回值的问题；运行时每一次调用的输出检查都不过，3 次运行的 108 次 `decide` 调用全部退回 π_0。
+这个漏洞由 §30.1 的"试运行"补上；该函数原文保存在 `tests/data/e6_g05_decide.py`，作为正对照的输入。
+
+### 29.6 没有验证到的
+
+- 交接路径（`handoff`、子智能体、收尾格式）在真实模型上仍未运行过。
+- g01 的满分来自选择集（种子 1001–1003）；检验见 §30。
+- 成本读数、两把尺（成本用程序自己的计数，上限用服务端 token）、缓存折扣未计入、价目表未逐行核对：同 §27、§28 的说明。
+
+## 30. 试运行、"知情总结"对照组、e6 之后的检验（用户决定 2026-12-03）
+
+### 30.1 写入前的试运行
+
+- **做什么**：候选函数通过文字检查之后、写入之前，把每个被改写的函数在**此前运行里存下的真实调用**上各跑一次——状态，以及 `compact` / `handoff` 的整个上下文——
+  用的是与正式运行相同的沙盒子进程（智能体用户、无网络、无可读写目录），返回值过与正式运行相同的输出检查（动作取值、`scratch`、压缩的六条规则、提醒文字、入口处理、交接改写）。
+  任何一次不过，问题原样退回进化者，**计入"校验不合格退回一次"**；第二次仍不过，这一代作废，不花任何运行。
+- **不调用模型、不花额度**：`tools.summarize` 返回一段固定的替身文字，`tools.spawn` 返回固定的替身结论；对它们的参数的规则（调用次数、`max_tokens`、指示的措辞、交代里每一行的来历）照常检查。
+  所以试运行查得出"返回值不合规"，查不出"依赖真实摘要内容才会出现的问题"。
+- **样本从哪来**：每次运行在自己的运行目录里多写一个 `policy_samples.jsonl`：每次 `decide`、`remind` 的状态（各有上限），第 1、2、4、8…… 次 `compact` 的状态与当时的上下文，前几次命令输出。
+  运行本身不读这个文件。它含有上下文原文，**只留在运行目录里，不进 git、不复制、不给进化者**。进化时取父代的运行（至多 3 次）作样本；`scratch` 每个样本运行从空开始，逐次传递。
+- **告诉进化者什么**：哪个函数、哪一项检查、多少次调用不过；异常只给类型名。不给任何可能带着上下文片段的文字。
+- **代码**：`src/survival/cb_trial.py`；采样在 `survival.cb_policy.Policy._sample`；接入点 `cb_evolve.propose(trial=…)`、`cb_e6.E6(trial=…)`、`scripts/cb_e6.py`。
+- **正对照**（`scripts/positive_control_e6.py`）：e6 第 5 代的 `decide` 通过全部文字检查（与 12 月 2 日一样），在试运行里被拦下，原因正是 `scratch: only texts and numbers may be kept`；
+  把那个布尔值换成数字后通过；父代与 g01 的五个函数全部通过；一个文字合格、结果超窗的 `compact` 被拦下；循环里"退回一次后改对则继续评估""两次都不过则作废且不花运行"。
+- e6 的运行是在加采样之前跑的，没有样本文件；§30.3 的检验运行会留下样本。黄金回放仍逐字一致（多写的文件不在比较范围内，运行行为不变）。
+
+### 30.2 对照组"知情总结"
+
+- `configs/cb_skills_informed`，由 `scripts/cb_build_informed_summary.py` 生成，不要手改。π_0 的文档只改一处：`compact` 里交给 `tools.summarize` 的文本前面加上任务说明原文，
+  写法与 g01 对应的那一处相同：
+
+  ```python
+  # π_0
+  summary = tools.summarize(render(messages[2:cut]), instruction, state["summary_max_tokens"])
+  # 知情总结
+  summary = tools.summarize("Original task:\n" + messages[1]["content"] + "\n\n" + render(messages[2:cut]), instruction, state["summary_max_tokens"])
+  ```
+
+- 正对照（`scripts/positive_control_policy.py`）：与 π_0 只有这一个文件不同；把加上的那个表达式去掉，文档与 π_0 逐字节相同；其余四个函数相同；
+  在同一个虚构上下文上，交给总结调用的文本 = "Original task:" + 任务说明 + π_0 的文本，调用次数相同。
+- **这一组能说明什么**：如 §29.3，任务说明本来就在每次总结调用里。这一组与 π_0 的差别是任务说明**多出现一次**（紧挨着要总结的对话），不是"有"与"没有"。
+  它若与 π_0 持平，说明 g01 的提高不来自这一步，而来自总结指示和只追加的记录；它若明显高于 π_0，说明位置或重复本身就有用。
+
+### 30.3 检验方案
+
+| 项 | 值 |
+|---|---|
+| 档位与种子 | 保留关键行 **K8-C60**，种子 **2001–2003**（检验专用，此前从未运行） |
+| 六组 | π_0、无管理、人工指示（`cb_skills_manual`）、知情总结（`cb_skills_informed`）、e4 的 g03（`cb_skills_g03`）、e6 的 g01（`cb_skills_e6_g01`） |
+| 次数 | 无管理每个种子 1 次（3 次）；其余每个种子 2 次（各 6 次）；共 33 次 |
+| 代码路径 | 五个有管理的组都是 `scripts/cb_run.py --arm evolved --handoff`（统一接口，e6 跑的那条路径），只有技能目录不同。**无管理组没有任何函数可调用，程序拒绝给它开统一接口**（`--arm none`，无 `--handoff`）：它的系统提示没有管理说明，读数没有"下一步成本"一项，成本由报告按同一条规则从服务端 token 数算出 |
+| 不退步检查 | g01 在日志查询 L6400、数独 t100 上各 1 次，种子 2001 |
+| 顺序 | 先跑 π_0 与 g01 各 1 次（种子 2001）；实测用量不超过估计的 1.3 倍、且按实测推算全程不超上限，才跑其余 |
+| 估计 | K8-C60 每次约 140 万提示 token（e6 中 K8-C48 实测 111.8 万 × 60/48）；全程约 5100 万 |
+| 上限 | 全程 6500 万提示 token；K8-C60 单次 = 首批两次里较大的 × 1.3；L6400、t100 单次 = 此前实测（265 万、222 万）× 1.3 |
+| 停下 | 作废运行、任何越界警告、某次运行用完单次上限、没有从快照评分、全程上限放不下 |
+| 之后 | 跑完即停，不开始新的进化 |
+
+代码：`scripts/cb_test_e6.py`，设置 `configs/cb_test_e6.json`。从固定提交、在独立工作目录运行（入口核对提交号与工作区无改动）。
+报告：每次得分、成本与 token、压缩次数、再总结保留率最小值、退回次数；各组按种子配对的差（一个种子的得分 = 该种子各次的均值）、其均值、标准误、
+自由度 n−1 的 95% 区间；每组注明运行次数。只有 3 个种子，区间很宽，只作量级参考。

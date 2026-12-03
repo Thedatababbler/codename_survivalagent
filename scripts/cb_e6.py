@@ -29,6 +29,7 @@ from survival import cb as CB  # noqa: E402
 from survival import cb_e6 as E6  # noqa: E402
 from survival import cb_policy as POLICY  # noqa: E402
 from survival import cb_run as RUN  # noqa: E402
+from survival import cb_trial as TRIAL  # noqa: E402
 from survival import cost as COST  # noqa: E402
 from survival.lh.backends import evolver_complete  # noqa: E402
 
@@ -113,7 +114,12 @@ def main() -> int:
         why = stopped[-1][9:] if stopped else ("" if p.returncode == 0 else f"cb_run.py exit code {p.returncode}")
         return round_results(rid, since), why
 
-    evo = E6.E6(out, run_batch=run_batch, complete=complete, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s,
+    def trial(parent: str, sources: dict[str, str], changed: list[str]) -> list[str]:
+        """Before a proposal is written: its functions on recorded calls of the parent's runs (no model, nothing spent)."""
+        dirs = sorted(d for d in (RUN.OUT / f"{out.name}-{parent}").glob("r*") if (d / POLICY.SAMPLES).is_file())
+        return TRIAL.run(sources, changed, TRIAL.load(dirs))
+
+    evo = E6.E6(out, trial=trial, run_batch=run_batch, complete=complete, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s,
                 earlier=E6.e5_history(E5_STATE))
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": models, "evolver": cfg["evolver"]["model"]}), flush=True)
     base = evo.baseline({k: int(v) for k, v in cfg["earlier_largest_run"].items()})

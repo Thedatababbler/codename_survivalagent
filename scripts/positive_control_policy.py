@@ -258,6 +258,48 @@ def main() -> int:
             and man_fn["decide"] == pi0_fn["decide"] and man_fn["remind"] == pi0_fn["remind"]
             and man_fn["compact"] == MAN.manual_compact()
             and POLICY.function_problems("compact", man_fn["compact"], EVO.FORBIDDEN) == [])
+        import cb_build_informed_summary as INF
+        cmpi = filecmp.dircmp(PI0, INF.OUT)
+        inf_fn = POLICY.functions_of(load_skillset(INF.OUT))
+        doci = (INF.OUT / "memory-compaction" / "SKILL.md").read_text()
+        g01_dir = ROOT / "configs" / "cb_skills_e6_g01"
+        g01_compact = POLICY.functions_of(load_skillset(g01_dir))["compact"] if g01_dir.is_dir() else ""
+        seen: dict[str, list[str]] = {}
+
+        def texts_given(name: str, src: str) -> list[str]:
+            """The texts the function hands to tools.summarize on a made-up context (no model)."""
+            got: list[str] = []
+
+            def tool(tname, args):
+                if tname == "summarize":
+                    got.append(args["text"])
+                    return "a stand-in summary"
+                return 1
+            msgs = [{"turn": 0, "role": "system", "content": "SYS", "commands": [], "tokens": 5, "fixed": True, "pending": False, "summary": False},
+                    {"turn": 1, "role": "user", "content": "THE TASK, line one\nline two", "commands": [], "tokens": 9, "fixed": True, "pending": False, "summary": False}]
+            for i in range(2, 12):
+                msgs.append({"turn": i, "role": "assistant" if i % 2 == 0 else "user", "content": f"turn {i} " + "w " * 40, "commands": ["echo x"] if i % 2 == 0 else [],
+                             "tokens": 60, "fixed": False, "pending": False, "summary": False})
+            fns = POLICY.CHILD.load({"compact": src})
+            POLICY.CHILD.call(fns["compact"], "compact", {"messages": msgs, "state": {"window": 400, "summary_max_tokens": 100, "scratch": {}}}, tool)
+            seen[name] = got
+            return got
+        t_pi0, t_inf = texts_given("pi0", pi0_fn["compact"]), texts_given("informed", inf_fn["compact"])
+        notes["informed summary"] = {"differing files": cmpi.diff_files, "added": INF.ADDED, "characters added": len(doci) - len(doc0),
+                                     "summarize texts": [len(t_pi0), len(t_inf)]}
+        checks["informed summary: its documents differ from pi_0's in one place only -- in compact, the text handed to tools.summarize begins with the task description (the second fixed message, whole, word for word), written as e6's g01 writes it; take the added expression out and the document is pi_0's byte for byte; every other file is the same; the function passes the checks of a function an evolver sends"] = (
+            not cmpi.left_only and not cmpi.right_only and not cmpi.funny_files and cmpi.diff_files == []
+            and all(filecmp.cmp(f, INF.OUT / f.relative_to(PI0), shallow=False) for f in PI0.rglob("*")
+                    if f.is_file() and f.relative_to(PI0).parts[0] != "memory-compaction")
+            and sorted(x.name for x in (INF.OUT / "memory-compaction").iterdir()) == ["SKILL.md"]
+            and doci != doc0 and doci.count(INF.ADDED) == 1 and doci.replace(INF.ADDED, "") == doc0 and doc0.count(INF.ADDED) == 0
+            and len(doci) - len(doc0) == len(INF.ADDED)
+            and inf_fn["compact"] == INF.informed_compact() and inf_fn["compact"].replace(INF.ADDED, "") == POLICY.pi0_sources()["compact"]
+            and all(inf_fn[n] == pi0_fn[n] for n in POLICY.ALL if n != "compact")
+            and (not g01_compact or INF.ADDED.rstrip(" +") in g01_compact)
+            and POLICY.function_problems("compact", inf_fn["compact"], EVO.FORBIDDEN) == [])
+        checks["informed summary, as it runs: on the same context the summary call is handed pi_0's text with the task description in front of it, whole, and nothing else differs (same number of calls, same instruction, same result of compact apart from nothing)"] = (
+            len(t_pi0) == len(t_inf) == 1 and t_inf[0] == "Original task:\nTHE TASK, line one\nline two\n\n" + t_pi0[0])
         real_dir = POLICY.PI0_DIR
         tampered = work / "fixed"
         shutil.copytree(real_dir, tampered)

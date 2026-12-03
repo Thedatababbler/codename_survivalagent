@@ -310,8 +310,11 @@ def user_message(texts: dict[str, str], note: str, history: list[dict[str, Any]]
 
 
 def propose(complete: Complete, texts: dict[str, str], note: str, history: list[dict[str, Any]], system: str = "",
-            functions: tuple[str, ...] = FUNCTIONS) -> dict[str, Any]:
+            functions: tuple[str, ...] = FUNCTIONS, trial: Callable[[dict[str, str], list[str]], list[str]] | None = None) -> dict[str, Any]:
     """One proposal: the first answer and at most ``REPROPOSALS`` more, each after the problems of the one before.
+    ``trial(sources, changed)``: the trial run of a proposal that passed every check of its text
+    (``survival.cb_trial``, 2026-12-03): the candidate's functions and the names rewritten in, its problems out;
+    they are returned to the evolver like any other problem.
     ``rewrites``: {document: new text}, empty when dropped; ``functions``: the names of the functions rewritten.
     ``replies``: the evolver's answers as they came (kept by the caller outside every working directory)."""
     msgs = [{"role": "system", "content": system or system_prompt()}, {"role": "user", "content": user_message(texts, note, history, functions)}]
@@ -326,6 +329,8 @@ def propose(complete: Complete, texts: dict[str, str], note: str, history: list[
         tokens["completion"] += c
         prop = parse_function_proposal(text)
         ok, problems = validate(prop, cur, functions)
+        if ok and not problems and trial is not None:
+            problems = list(trial({**cur, **ok}, sorted(ok)))
         tries.append({"attempt": attempt, "problems": problems, "rewritten": [n for n, _ in prop["functions"]]})
         if not problems and ok:
             return {"rewrites": splice(texts, ok), "functions": sorted(ok), "analysis": prop["analysis"], "prediction": prop["prediction"],

@@ -224,8 +224,11 @@ def e5_history(state_file: Path) -> list[dict[str, Any]]:
 class E6:
     def __init__(self, out: Path, *, run_batch: RunBatch, complete: Complete, parent_skills: Path, prices: COST.Prices,
                  models: dict[str, Any], limits: dict[str, Any], settings: dict[str, Any] | None = None, earlier: list[dict[str, Any]] | None = None,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print, trial: Callable[[str, dict[str, str], list[str]], list[str]] | None = None):
+        """``trial(parent, sources, changed)``: the trial run of a proposal before it is written (``survival.cb_trial``,
+        user decision 2026-12-03): the candidate's five functions and the names rewritten in, the problems out."""
         self.out, self.run_batch, self.complete, self.log = Path(out), run_batch, complete, log
+        self.trial = trial
         self.s = {**SETTINGS, **(settings or {})}
         check_settings(self.s)
         self.prices, self.earlier = prices, list(earlier or [])
@@ -386,7 +389,8 @@ class E6:
         texts = {n: (self.skills_dir(parent) / n / "SKILL.md").read_text(encoding="utf-8") for n in load_skillset(self.skills_dir(parent)).texts()}
         note = build_note(st["combos"][parent]["runs"], self.labels())
         (gdir / "note.md").write_text(note, encoding="utf-8")
-        prop = EVO.propose(self.complete, texts, note, self.shown_history(), system=self.system, functions=FUNCTIONS)
+        prop = EVO.propose(self.complete, texts, note, self.shown_history(), system=self.system, functions=FUNCTIONS,
+                           trial=None if self.trial is None else (lambda src, ch: self.trial(parent, src, ch)))
         (gdir / "evolver_request.md").write_text(self.system + "\n\n=====\n\n" + prop["request"], encoding="utf-8")
         for i, reply in enumerate(prop["replies"]):
             (gdir / f"evolver_reply_{i + 1}.txt").write_text(reply, encoding="utf-8")

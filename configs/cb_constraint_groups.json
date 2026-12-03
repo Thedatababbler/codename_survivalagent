@@ -1,0 +1,10 @@
+{
+ "_comment": "The four fixed groups of a run with hard limits (user decision 2026-12-03; docs/CONTEXTBENCH.md section 31). `flags` are those of scripts/cb_run.py; the cost limit and the limits on the number of folds and handoffs are given per calibration, not here. The group without management runs as the arm `none` (it only truncates; it has no functions, so no unified interface); the other three run on the unified interface (--handoff).",
+ "groups": [
+  {"name": "none", "arm": "none", "skills": "", "flags": [], "fold": false, "handoff": false},
+  {"name": "fold_only", "arm": "evolved", "skills": "configs/cb_skills_e6_g01", "flags": ["--handoff", "--no-handoff"], "fold": true, "handoff": false},
+  {"name": "handoff_only", "arm": "evolved", "skills": "configs/cb_skills_handoff_only", "flags": ["--handoff", "--no-fold"], "fold": false, "handoff": true},
+  {"name": "both", "arm": "evolved", "skills": "configs/cb_skills_both", "flags": ["--handoff"], "fold": true, "handoff": true}
+ ],
+ "subagent_model_of_the_fixed_rule": "cheap (gpt-6-luna)"
+}

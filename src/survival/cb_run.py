@@ -48,7 +48,7 @@ KEEP_SECTION = "What to keep when compacting"   # the name the wording rules sti
 DISK_FORBIDDEN = ("needle_retention", "sudoku_sketchpad")   # their instructions say: do not write to disk
 
 # how a session that the stream did not end is recorded in ContextBench's terms
-ENDINGS = {"ContextExhausted": "budget_wall", "SummaryOverflow": "budget_wall", "RollbackLimit": "budget_wall", "RoundBudgetExhausted": "max_steps",
+ENDINGS = {"CostExhausted": "max_steps", "ContextExhausted": "budget_wall", "SummaryOverflow": "budget_wall", "RollbackLimit": "budget_wall", "RoundBudgetExhausted": "max_steps",
            "TokensExhausted": "max_steps", "StepLimit": "max_steps", "CallCap": "max_steps", "RepeatedFormatError": "max_steps"}
 
 
@@ -72,6 +72,16 @@ class RunConfig:
     handoff: bool = False                # ``decide`` may answer "handoff" and ``tools.spawn`` exists
     cost_readout: bool | None = None     # the readout carries the cost of a step (None: as ``handoff``)
     max_handoffs: int = 0                # 0: the setting of configs/contextbench.yaml
+    # 2026-12-03 (hard limits on several resources; docs/CONTEXTBENCH.md section 31). With the defaults a run is what
+    # it was before (the golden replay): no limit on cost, the pool of compactions above, both actions as ``handoff`` says.
+    cost_limit: float = 0.0              # the run's cost in the unit of the price list, checked before every model call (0: none)
+    max_folds: int = 0                   # compactions of the run (0: the pool ``compressions``)
+    allow_fold: bool = True              # False: no compaction at all, the program's own included
+    allow_handoff: bool = True           # False in a run with ``handoff``: the unified interface without sub-agents
+    output_grant: int = 512              # what is reserved for the reply of an executor call (the program's own count)
+
+    def constrained(self) -> bool:
+        return bool(self.cost_limit or self.max_folds or not self.allow_fold or not self.allow_handoff)
 
 
 def role(name: str) -> str:
@@ -316,6 +326,11 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
             prices.of(models.get(who, ""))             # a model without a price: the run does not start
     if (skills is None) != (arm == "none"):
         raise ValueError("the arm `none` runs without skills; every other arm needs a skill set")
+    if cfg.cost_limit and prices is None:
+        raise COST.PriceError("a run with a cost limit needs the price list (every call is checked against it)")
+    if cfg.cost_limit:
+        for who in ("executor", "summary"):
+            prices.of(models.get(who, ""))
     CB.ensure()
     inst = CB.instance(family, level, seed)
     run_id = "r" + uuid.uuid4().hex[:12]
@@ -330,7 +345,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
         (ws / MEM.MEMORY_FILE).write_text(MEMORY_TEMPLATE, encoding="utf-8")
     t0 = time.time()
     records = inst.records()
-    ledger = RoundLedger(Limits(tokens=cfg.tokens, seconds=cfg.seconds, compressions=cfg.compressions, reviews=0, repairs=0,
+    folds = 0 if not cfg.allow_fold else (cfg.max_folds or cfg.compressions)
+    ledger = RoundLedger(Limits(tokens=cfg.tokens, seconds=cfg.seconds, compressions=folds, reviews=0, repairs=0,
                                 workers=0, subagents=0), 1, path=run_dir / "ledger.json")
     ledger.open_stage(0)
     planner = Planner(skills, ledger) if skills is not None else None
@@ -349,19 +365,47 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     max_steps = cfg.steps_per_op * len(records) + 60
     # the program's own summary call (pi_0's instruction, a fixed file) and the skill's functions around it
     book = COST.Book(prices)
+    # the hard limit on cost (2026-12-03): the budget of the local stack. Every model call of the run -- executor,
+    # summaries, sub-agents -- reserves its input and the largest reply it accepts before it is made; a reservation
+    # the budget does not hold is refused and the call is not made.
+    from survival.lh.budget import Budget
+
+    budget = Budget("run", COST.units(cfg.cost_limit, "cost_limit")) if cfg.cost_limit else None
+    limited = {"summaries_refused": 0, "overruns": 0, "overrun_units": 0}
     if complete is not None:
         plain = complete
 
         def complete(msgs, **kw):                       # the same call; its tokens by the program's own count go to the book
-            text, p, c = plain(msgs, **kw)
-            book.add("summary", models.get("summary", ""), CB.count([{"role": m["role"], "content": str(m.get("content") or "")} for m in msgs]),
-                     text_tokens(text))
+            n_in = CB.count([{"role": m["role"], "content": str(m.get("content") or "")} for m in msgs])
+            held = 0
+            if budget is not None:
+                pi, po = prices.of(models.get("summary", ""))
+                if "max_tokens" not in kw:              # a reply the reservation covers
+                    kw = {**kw, "max_tokens": int(POLICY.SUMMARY_SHARE * CB.usable())}
+                held = n_in * pi + int(kw["max_tokens"]) * po
+                if not budget.reserve(held):
+                    limited["summaries_refused"] += 1
+                    raise POLICY.Failure("cost_limit", "the run's cost limit does not hold this summary call")
+            try:
+                text, p, c = plain(msgs, **kw)
+            except BaseException:
+                if budget is not None:
+                    budget.settle(held, n_in * pi)
+                raise
+            n_out = text_tokens(text)
+            book.add("summary", models.get("summary", ""), n_in, n_out)
+            if budget is not None:
+                actual = n_in * pi + n_out * po
+                if actual > held:                       # a reply longer than what was asked for: counted, never hidden
+                    limited["overruns"] += 1
+                    limited["overrun_units"] += actual - held
+                budget.settle(held, min(actual, held))
             return text, p, c
     summarizer = (make_summarizer(complete, instruction, role("summary"), run_dir / "summaries.jsonl", sstats, skept)
                   if (complete and arm != "none") else None)
     agent_box: list[Any] = []
     spawner = None
-    if cfg.handoff:
+    if cfg.handoff and cfg.allow_handoff:
         from survival import cb_sub as SUB
         from survival.lh.backends import Client, Ledger
 
@@ -379,13 +423,13 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
             a.disk.check(a.n_calls)
             a.disk.roots.pop()
         spawner = SUB.Spawner(run_dir, client=sub_client, window=CB.usable(), settings=hs, tokens_left=ledger.stage_left, charge=charge,
-                              on_done=on_done)
+                              on_done=on_done, budget=budget)
 
     def figures(a: Any) -> dict[str, Any]:
         """The cost figures of the functions' state. No hard limit on cost here: nothing is 'left'."""
         names = sorted({v for v in models.values() if v} | (set(spawner.models().values()) | {sub_client.role("subagent").model} if spawner else set()))
         return {"prices": prices.public(names) if prices is not None else {}, "cost_used": COST.shown(book.units() + (sub_units() if spawner else 0)),
-                "cost_left": None, "step_cost": a.step_cost(),
+                "cost_left": None if budget is None else COST.shown(max(0, budget.left())), "step_cost": a.step_cost(),
                 "models": {**models, **({"subagent": sub_client.role("subagent").model, "subagent_models": spawner.models()} if spawner else {})},
                 **({"sub_max_steps": spawner.lim.sub_max_steps, "sub_max_window": spawner.lim.sub_max_window,
                     "sub_max_budget": spawner.max_budget or None} if spawner else {})}
@@ -393,7 +437,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     def sub_units() -> int:
         return sub_client.ledger.total()
     policy = (POLICY.Policy(skills, instruction=instruction, run_dir=run_dir, summarizer=summarizer, kept=skept, spawner=spawner,
-                            max_handoffs=(cfg.max_handoffs or int(handoff_settings().get("max_handoffs") or 0)) if cfg.handoff else 0,
+                            max_handoffs=(cfg.max_handoffs or int(handoff_settings().get("max_handoffs") or 0)) if (cfg.handoff and cfg.allow_handoff) else 0,
                             figures=figures if prices is not None else None)
               if skills is not None else None)
     agent = StreamAgent(agent_model(), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
@@ -405,6 +449,10 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     agent_box.append(agent)
     agent.costs, agent.model_name = book, models.get("executor", "")
     agent.cost_readout = bool(cfg.handoff if cfg.cost_readout is None else cfg.cost_readout) and prices is not None
+    agent.budget, agent.output_grant, agent.constrained = budget, int(cfg.output_grant), cfg.constrained()
+    agent.cost_now = (lambda: COST.shown(book.units() + (sub_units() if spawner else 0))) if prices is not None else None
+    if policy is not None:
+        policy.allow_fold, policy.constrained = bool(cfg.allow_fold), cfg.constrained()
     if policy is not None:
         env.observe = lambda text: policy.observe(agent, text)
     agent.disk.add(instruction[instruction.find("<<<SKETCHPAD BEGIN>>>", instruction.find("STARTING")):] if family == "sudoku_sketchpad" else "")
@@ -466,6 +514,19 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
               "handoff": None if policy is None else {k: v for k, v in policy.record_new().items() if k != "observe"},
               "observe": None if policy is None else policy.record_new()["observe"],
               "models": models,
+              # 2026-12-03: the hard limits of the run and what became of them (None in a run without any). The cost
+              # after each executor call, with the operations delivered by then (a run with a price list).
+              "constraints": None if not cfg.constrained() else {
+                  "cost_limit": cfg.cost_limit or None, "cost_used": None if prices is None else COST.shown(book.units()),
+                  "cost_exhausted": status == "CostExhausted", "ops_delivered_when_exhausted": source.n_delivered if status == "CostExhausted" else None,
+                  "ops_undelivered": source.n_total - source.n_delivered,
+                  "budget_booked": None if budget is None else COST.shown(budget.used),
+                  "allow_fold": cfg.allow_fold, "max_folds": folds, "folds": led["compressions"],
+                  "allow_handoff": bool(cfg.handoff and cfg.allow_handoff), "max_handoffs": policy.max_handoffs if policy is not None else 0,
+                  "handoffs": policy.handoffs if policy is not None else 0,
+                  "refused": [] if policy is None else [d for d in policy.diagnostics],
+                  "truncations": rec["truncations"], **limited, "executor_overruns": agent.overruns, "executor_overrun_units": agent.overrun_units},
+              "cost_trace": list(agent.cost_trace),
               # per compaction, in order (figures only; user decision 2026-12-02, e6): the two copying figures and the
               # share of the window the summaries took; how many summary calls ended at their length limit
               "compaction_series": {"first": [x.get("first") for x in skept], "resummary": [x.get("resummary") for x in skept],

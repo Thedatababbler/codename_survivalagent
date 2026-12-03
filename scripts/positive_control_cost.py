@@ -555,7 +555,7 @@ def main() -> int:
         notes["interface description"] = {"characters": [len(doc_s), len(doc_c)], "advice found": DOC.advice_problems(doc_s) + DOC.advice_problems(doc_c)}
         checks["interface description for an evolver: it states the charging rule, the price list, when each function is called, the sub-agent's rules and the hard limits, for both settings; the advice check finds nothing in it and finds every sample sentence of advice"] = (
             DOC.advice_problems(doc_s) == [] and DOC.advice_problems(doc_c) == [] and all(DOC.advice_problems(x) for x in samples)
-            and all(k in doc_s for k in ("input tokens x the model's input price", "`scripted-exec`: input 3, output 15", "tools.spawn(brief, carry, budget, max_steps, window, model)",
+            and all(k in doc_s for k in ("input tokens x the model's input price", "`scripted-exec`: input 3, output 15", "tools.spawn(brief, carry, budget, max_steps, window, model, instruction)", "held to the rules of a `summarize` instruction",
                                          "closing call", "has failed", "no hard limit on cost", '"small" (`fake-small`)'))
             and "hard limit in cost, checked before a call" in doc_c and "give_up" in doc_c and "give_up" not in doc_s)
         inst = CB.instance("kv_store", "R1000", G.SEED)

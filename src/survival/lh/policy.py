@@ -183,6 +183,28 @@ def spawn_args(args: dict) -> tuple[str, str, float, int, int, str]:
     return brief, carry, float(tb), int(ms), int(win), model
 
 
+def spawn_instruction(args: dict, checked: dict[str, str]) -> str:
+    """``tools.spawn``'s optional ``instruction`` (2026-12-03): the function's own words for the sub-agent, placed
+    before the brief. Unlike the brief and the carry it need not be made of lines of the context, so it is held to
+    the rules of a summary instruction: worded generally (no marker or line format, no bracketed or backticked token,
+    no word in capitals taken from a task, no task name or task-specific term). '' when none is given."""
+    instr = args.get("instruction", "")
+    if not isinstance(instr, str):
+        raise Failure("tool", "spawn: instruction is a text")
+    if not instr.strip():
+        return ""
+    if instr not in checked:
+        bad = CBP.instruction_text_problems(instr)
+        checked[instr] = bad[0][:80] if bad else ""
+    if checked[instr]:
+        raise Failure("tool", "spawn: the instruction is not worded generally")
+    return instr.strip()
+
+
+def with_instruction(instruction: str, brief: str) -> str:
+    return brief if not instruction else instruction + "\n\n" + brief
+
+
 def record_text(task: str, text: str) -> str:
     return (f"{RECORD_HEAD}\n\n===== RECORD BEGIN =====\n\n# The agent's task\n\n{task}\n\n# The conversation to replace\n\n"
             + text + f"\n\n===== RECORD END =====\n\n{RECORD_TAIL}")
@@ -327,12 +349,13 @@ class Policy:
                 if spawn is None:
                     raise Failure("tool", "spawn: only handoff may start a sub-agent")
                 brief, carry, tb, ms, win, model = spawn_args(args)
+                instr = spawn_instruction(args, self._instr_ok)
                 if spent["spawns"] >= SPAWNS_PER_HANDOFF:
                     raise Failure("tool", f"spawn called more than {SPAWNS_PER_HANDOFF} times in one handoff")
                 if not from_context(brief) or not from_context(carry):
                     raise Failure("tool", "spawn: the brief or the carry holds a line that is neither the context's nor a summarize reply's")
                 spent["spawns"] += 1
-                result = spawn(brief, carry, tb, ms, win, model)
+                result = spawn(with_instruction(instr, brief), carry, tb, ms, win, model)
                 spent["results"].append(result)
                 return result
             raise Failure("tool", "an unknown tool")

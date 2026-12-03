@@ -537,6 +537,9 @@ class Policy:
         self.rolled_back = False
         self.step_state: dict[str, Any] = {}
         self._instr_ok: dict[str, str] = {}
+        # 2026-12-03 (hard limits, set by the run): whether compactions are allowed at all, whether the run has hard
+        # limits, and whether a summary call of this step was refused by the cost limit
+        self.allow_fold, self.constrained, self.summary_refused_now = True, False, False
         self._sampled = {n: 0 for n in ALL}             # the arguments of some calls, kept for trial runs (cb_trial)
 
     def _sample(self, fn: str, row: dict[str, Any]) -> None:
@@ -576,7 +579,7 @@ class Policy:
                 "just_rolled_back": self.rolled_back, "just_compacted": bool(just_compacted),
                 "step_actions": list(done), "summary_max_tokens": int(SUMMARY_SHARE * w),
                 # 2026-12-02: the counts of the two actions and, in a run with a price list, the cost figures
-                "folds_left": max(0, lim - agent.ledger.compressions), "allow_fold": True,
+                "folds_left": max(0, lim - agent.ledger.compressions), "allow_fold": self.allow_fold,
                 "handoffs": self.handoffs, "handoffs_failed": self.handoffs_failed, "allow_handoff": self.spawner is not None,
                 "handoffs_left": max(0, self.max_handoffs - self.handoffs) if self.spawner is not None else 0,
                 **(self.figures(agent) if self.figures is not None else {}),
@@ -641,6 +644,13 @@ class Policy:
             if a == "none" or a in done:
                 return
             done.append(a)
+            if a == "compact" and self.constrained:      # as the local stack: an action the run does not allow is written down
+                why = "" if self.allow_fold else "folding is not allowed"
+                why = why or ("" if agent.ledger.compressions < agent.ledger.limits.compressions else "no fold left")
+                if why:
+                    self.diagnostics.append({"call": agent.n_calls, "action": a, "why": why})
+                    self._note({"event": "diagnostic", "action": a, "why": why, "call": agent.n_calls})
+                    return
             if a == "handoff":
                 why = "" if self.spawner is not None else "handing off is not part of this run"
                 why = why or ("" if self.handoffs < self.max_handoffs else "no handoff left")
@@ -667,6 +677,7 @@ class Policy:
             if shown is None or self.spawner is None:
                 raise Failure("tool", "spawn: only handoff may start a sub-agent, in a run that allows it")
             brief, carry, tb, ms, win, model = LH.spawn_args(args)
+            instr = LH.spawn_instruction(args, self._instr_ok)
             if spent["spawns"] >= SPAWNS_PER_HANDOFF:
                 raise Failure("tool", f"spawn called more than {SPAWNS_PER_HANDOFF} times in one handoff")
             known: set[str] = set()
@@ -677,7 +688,7 @@ class Policy:
             if any(ln not in known for ln in _lines(brief) | _lines(carry)):
                 raise Failure("tool", "spawn: the brief or the carry holds a line that is neither the context's nor a summarize reply's")
             spent["spawns"] += 1
-            result = self.spawner(brief, carry, tb, ms, win, model)
+            result = self.spawner(LH.with_instruction(instr, brief), carry, tb, ms, win, model)
             spent["results"].append(result)
             return result
 
@@ -739,14 +750,23 @@ class Policy:
             if reason:
                 raise Failure(reason.split(":")[0], reason)
         except Failure as f:
+            if spent["p"] or spent["c"]:
+                agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
+            if f.kind == "cost_limit":                  # the cost limit refused a summary call: no compaction, no fall-back
+                return self._no_summary(agent, why)
             if program:
                 self.program_compactions += 1
             else:
                 self._fallback("compact", agent, f.kind, f.text)
-            if spent["p"] or spent["c"]:
-                agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
             spent = {"p": 0, "c": 0, "summaries": [], "counts": 0}
-            out = self._pi0("compact", {"messages": shown, "state": st}, self._tools(spent))
+            try:
+                out = self._pi0("compact", {"messages": shown, "state": st}, self._tools(spent))
+            except Failure as f2:
+                if f2.kind != "cost_limit":
+                    raise
+                if spent["p"] or spent["c"]:
+                    agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
+                return self._no_summary(agent, why)
             new, reason = check_compact(agent.messages, shown, out, spent["summaries"], 10**12, agent.window.count)
             if reason:
                 raise PolicyError(f"the fixed pi_0 compact failed its own check ({reason})") from None
@@ -784,6 +804,13 @@ class Policy:
         agent.ledger.note("compaction_done", session=agent.name, why=why, from_memory=False)
         self.last_compaction_call = agent.n_calls
         return True
+
+    def _no_summary(self, agent: Any, why: str) -> bool:
+        """A compaction that the cost limit stopped: nothing changes; the step goes on without one."""
+        self.summary_refused_now = True
+        self.diagnostics.append({"call": agent.n_calls, "action": "compact", "why": "the cost limit does not hold the summary call"})
+        self._note({"event": "diagnostic", "action": "compact", "why": "the cost limit does not hold the summary call", "call": agent.n_calls})
+        return False
 
     # ------------------------------------------------------------------ observe, handoff (2026-12-02)
 
@@ -828,7 +855,11 @@ class Policy:
             if new is not None and not spent["spawns"]:
                 raise Failure("no_spawn", "the context was rewritten without a sub-agent")
         except Failure as f:
-            self._fallback("handoff", agent, f.kind, f.text)
+            if f.kind == "cost_limit":                  # the cost limit refused a call of the handoff: written down, not a fall-back
+                self.diagnostics.append({"call": agent.n_calls, "action": "handoff", "why": "the cost limit does not hold it"})
+                self._note({"event": "diagnostic", "action": "handoff", "why": "the cost limit does not hold it", "call": agent.n_calls})
+            else:
+                self._fallback("handoff", agent, f.kind, f.text)
             new, failed = None, f.kind
         if spent["p"] or spent["c"]:
             agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")

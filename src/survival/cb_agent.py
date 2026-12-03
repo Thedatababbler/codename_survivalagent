@@ -31,7 +31,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from minisweagent.exceptions import Submitted
+from minisweagent.exceptions import FormatError, Submitted
 
 from survival import cb as CB
 from survival import memory as MEM
@@ -207,6 +207,15 @@ class StreamAgent(ManagedAgent):
         self.model_name = ""
         self.cost_readout = False
         self.out_tokens = self.out_calls = 0
+        # 2026-12-03 (hard limits; set by the run, None / False in a run without them): the budget every call of the
+        # run reserves from, what is reserved for a reply, and the cost after each call with the operations delivered
+        self.budget: Any = None
+        self.output_grant = 512
+        self.constrained = False
+        self.cost_now: Any = None
+        self.cost_trace: list[list[Any]] = []
+        self.overruns = self.overrun_units = 0
+        self._held: tuple[int, int] | None = None
 
     # ------------------------------------------------------------------ state, readout, budget
 
@@ -228,7 +237,13 @@ class StreamAgent(ManagedAgent):
         pending = str(getattr(self.env, "last_output", "") or "")[:self.config.max_output_chars]
         est = self.step_cost(extra_input=40 + (CB.count([{"role": "tool", "content": pending}]) if pending else 0))
         est = "-" if est is None else (str(int(round(est))) if est >= 100 else str(round(est, 2)))
-        return f"{line[:-1]} | next step ~{est}]"
+        line = f"{line[:-1]} | next step ~{est}]"
+        if self.constrained:                            # a run with hard limits: how much of each is used
+            if self.budget is not None:
+                line = f"{line[:-1]} | cost {int(round(100 * self.budget.share_used()))}% used]"
+            if self.policy is not None and self.policy.spawner is not None:
+                line = f"{line[:-1]} | handoffs {self.policy.handoffs}/{self.policy.max_handoffs}]"
+        return line
 
     def usual_output(self) -> int:
         return round(self.out_tokens / self.out_calls) if self.out_calls else 256
@@ -253,6 +268,14 @@ class StreamAgent(ManagedAgent):
         self.snap_step += 1
 
     def on_send(self, sent: list[dict]) -> None:
+        if self.budget is not None:                     # checked before the call: what it sends and the largest reply
+            pi, po = self.costs.prices.of(self.model_name)
+            n_in = CB.count(sent)
+            held = n_in * pi + self.output_grant * po
+            if not self.budget.reserve(held):
+                self.n_calls -= 1                       # this call is not made
+                raise _stop("CostExhausted", "the run's cost limit does not hold another call")
+            self._held = (held, n_in * pi)
         self._snapshot(sent, "sent")
         self.trace.append({"call": self.n_calls, "ops": self.source.n_delivered, "context": CB.count(sent)})
         if self.costs is not None:                      # every call that is sent is booked, whatever comes back
@@ -273,7 +296,16 @@ class StreamAgent(ManagedAgent):
             if first is None:
                 raise _stop("StreamEnded", "the stream is empty")
             self._deliver([first])
-        message = super().query()
+        self._held = None
+        try:
+            message = super().query()
+        except FormatError as e:                        # the call was made: its reply is booked against the reservation
+            if self._held is not None:
+                bad = e.messages[0] if getattr(e, "messages", None) else {}
+                n_bad = CB.count([{"role": "assistant", "content": str(bad.get("content") or "")}]) if bad.get("content") else 0
+                self.costs.add("executor", self.model_name, 0, n_bad, calls=0)
+                self._settle(n_bad)
+            raise
         usage = ((message.get("extra") or {}).get("response") or {}).get("usage") or {}
         self.cached_tokens += int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         if self.costs is not None:
@@ -282,12 +314,34 @@ class StreamAgent(ManagedAgent):
             self.costs.add("executor", self.model_name, 0, n_out, calls=0)
             self.out_tokens += n_out
             self.out_calls += 1
+            self._settle(n_out)
+            if self.cost_now is not None:
+                self.cost_trace.append([self.source.n_delivered, self.cost_now()])
         return message
+
+    def _settle(self, n_out: int) -> None:
+        """The reservation of the call that was just made becomes what it really cost. A reply longer than what was
+        reserved for is counted (``overruns``) and never hidden: the budget takes what was reserved, the book all."""
+        if self._held is None or self.budget is None:
+            return
+        held, in_units = self._held
+        actual = in_units + n_out * self.costs.prices.of(self.model_name)[1]
+        if actual > held:
+            self.overruns += 1
+            self.overrun_units += actual - held
+        self.budget.settle(held, min(actual, held))
+        self._held = None
+
+    def can_fold(self) -> bool:
+        """Whether a compaction can still happen in this step: allowed, one left, and its summary call not refused."""
+        return (self.policy is not None and self.policy.allow_fold and self.ledger.compressions < self.ledger.limits.compressions
+                and not self.policy.summary_refused_now)
 
     def before_call(self) -> None:
         if self.planner is None:
             self._truncate()
             return
+        self.policy.summary_refused_now = False
         for act in self.policy.decide(self):                                  # the skill's decide (was: the header's triggers)
             if act.kind == "handoff":                                         # the skill's handoff (2026-12-02); no reminder follows
                 self.policy.handoff(self, why=act.action)
@@ -321,6 +375,16 @@ class StreamAgent(ManagedAgent):
     # ------------------------------------------------------------------ overflow
 
     def _overflow(self) -> None:
+        if self.constrained and self.planner is not None:
+            # a run with hard limits (2026-12-03), as the local stack's ``fit``: a compaction of the program's own
+            # while one can still happen, then the oldest messages go; the newest turns are never undone
+            if self.can_fold():
+                self._force_compaction("forced: over the window")
+            if self.window.over(self.messages):
+                self._truncate()
+            if not self.window.over(self.messages):
+                return
+            raise _stop("ContextExhausted", "the context is over the window with nothing left to drop")
         if self.window.retries >= self.config.rollback_limit:
             self.events.append({"event": "rollback_limit", "call": self.n_calls, "rollbacks": self.window.retries})
             self.ledger.note("rollback_limit", session=self.name, rollbacks=self.window.retries)

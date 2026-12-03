@@ -54,12 +54,13 @@ class Tools:
     def count_tokens(self, text):
         return self._ask("count_tokens", {"text": text})
 
-    def spawn(self, brief, carry, budget, max_steps, window=0, model=""):
+    def spawn(self, brief, carry, budget, max_steps, window=0, model="", instruction=""):
         """``handoff`` only: a sub-agent's result text. ``budget``: its cost limit; ``max_steps``, ``window``: its
         step and window limits (0: the configured maximum); ``model``: '' or one of state["models"]["subagent_models"].
-        The driver refuses it anywhere else."""
+        ``instruction`` (2026-12-03): a text of the function's own that is placed before the brief, worded generally
+        (the rules of a summary instruction). The driver refuses it anywhere else."""
         return self._ask("spawn", {"brief": brief, "carry": carry, "budget": budget, "max_steps": max_steps,
-                                   "window": window, "model": model})
+                                   "window": window, "model": model, "instruction": instruction})
 
 
 def call(fn, name, args, ask):

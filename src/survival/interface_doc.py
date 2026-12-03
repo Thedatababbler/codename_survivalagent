@@ -117,8 +117,9 @@ Figures and flags only; nothing of the task. Besides the figures of the context:
 - `tools.summarize(text, instruction, max_tokens)` (`compact`, `handoff`): the reply of a separate model call, charged
   by the rule above. At most {g('summarize_calls', 4)} calls in one function call; `max_tokens` at most {g('summary_share', 0.25)} of the window.
 - `tools.count_tokens(text)`: the size of a text in tokens.
-- `tools.spawn(brief, carry, budget, max_steps, window, model)` (`handoff` only): runs a sub-agent and returns its
-  result as a text. At most {g('spawns_per_handoff', 2)} calls in one `handoff`. Every line of `brief` and of `carry` must be a whole line
+- `tools.spawn(brief, carry, budget, max_steps, window, model, instruction)` (`handoff` only): runs a sub-agent and returns its
+  result as a text. `instruction` (may be left out) is a text of the function's own, placed before the brief; it is
+  held to the rules of a `summarize` instruction (worded generally). At most {g('spawns_per_handoff', 2)} calls in one `handoff`. Every line of `brief` and of `carry` must be a whole line
   of a message of the context or of a `summarize` reply of this call. The result begins with the line
   `[Sub-agent result]` and is at most {g('result_max_tokens')} tokens; it must be placed in the returned context as it is.
 

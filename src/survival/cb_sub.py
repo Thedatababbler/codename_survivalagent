@@ -42,10 +42,11 @@ class Spawner:
 
     def __init__(self, run_dir: Path, *, client: Client, window: int, settings: dict[str, Any] | None = None,
                  tokens_left: Callable[[], int], charge: Callable[[int, int], None], on_done: Callable[[Path], None] | None = None,
-                 count_text: Callable[[str], int] | None = None):
+                 count_text: Callable[[str], int] | None = None, budget: Budget | None = None):
         s = {**DEFAULTS, **(settings or {})}
         self.run_dir, self.client, self.tokens_left, self.charge, self.on_done = Path(run_dir), client, tokens_left, charge, on_done
         self.share, self.max_budget = float(s["sub_budget_share"]), float(s["sub_max_budget"])
+        self.budget = budget                              # the run's hard limit on cost (2026-12-03): a sub-agent books against it
         self.lim = LHS.Limits(window=int(window), session_budget=0, safety_cap=0, max_format_errors=int(s["max_format_errors"]),
                               sub_max_steps=int(s["sub_max_steps"]), sub_max_window=int(s["sub_max_window"]) or int(window),
                               result_max_tokens=int(s["result_max_tokens"]), observe_max_tokens=int(s["observe_max_tokens"]),
@@ -76,14 +77,19 @@ class Spawner:
         cheap = min(self.client.price(role))
         if cheap > 0:                                     # never more tokens than the share of what the run's cap still holds
             limit = min(limit, int(self.share * max(0, self.tokens_left())) * cheap)
+        asked = limit
+        if self.budget is not None:                       # and never more than the share of what the run's cost limit still holds
+            limit = min(limit, int(self.share * max(0, self.budget.left())))
         n = len(self.subs) + 1
         task = brief if not carry.strip() else f"{brief}\n\n[Carried over from the sender's context]\n{carry}"
         first = [{"role": "system", "content": self.system}, {"role": "user", "content": task}]
         cnt = self.client.counter(role)
         n_first = cnt.messages(first)
         if limit < self.client.step_cost(role, n_first, lim.min_output_tokens) or win < n_first + lim.min_output_tokens:
+            if limit < asked and asked >= self.client.step_cost(role, n_first, lim.min_output_tokens) and win >= n_first + lim.min_output_tokens:
+                raise POLICY.Failure("cost_limit", "spawn: what the run's cost limit still holds is not enough for the brief and a reply")
             raise POLICY.Failure("budget", "spawn: the budget or the window given does not hold the brief and a reply")
-        sub_budget = Budget(f"subagent:{n}", limit)
+        sub_budget = Budget(f"subagent:{n}", limit, parent=self.budget)
         env = ToolEnv(work=self.run_dir / f"subagent-{n:02d}", role=f"subagent-{n:02d}", index=None,
                       capture=self.run_dir / f"commands-subagent-{n:02d}.jsonl", shell=True)
         sub = LHS.SubAgent(client=self.client, budget=sub_budget, env=env, lim=lim, messages=first, window=win, role=role,

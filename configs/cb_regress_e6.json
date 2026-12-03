@@ -1,0 +1,14 @@
+{
+ "_comment": "The no-regression check after the test of e6, run again (user decision 2026-12-03, third; docs/CONTEXTBENCH.md section 30.5). In the test g01's run of log_triage L6400 used its whole cap (1.3 x the largest earlier run) and sudoku t100 was not run. Here g01 and pi_0 run once each on both tasks, seed 2001, on the same code path (--arm evolved --handoff), with wider caps of one run. `max_tokens`: prompt tokens of the whole check.",
+ "seed": 2001,
+ "groups": [
+  {"name": "pi0", "skills": "configs/cb_skills_pi0"},
+  {"name": "e6-g01", "skills": "configs/cb_skills_e6_g01"}
+ ],
+ "tasks": [
+  {"family": "log_triage", "level": "L6400", "cap": 5000000},
+  {"family": "sudoku_sketchpad", "level": "t100", "cap": 3000000}
+ ],
+ "max_tokens": 15000000,
+ "models": {"executor": "gpt-5.6-luna", "summary": "gpt-5.6-luna"}
+}

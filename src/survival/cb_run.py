@@ -426,7 +426,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                               on_done=on_done, budget=budget)
 
     def figures(a: Any) -> dict[str, Any]:
-        """The cost figures of the functions' state. No hard limit on cost here: nothing is 'left'."""
+        """The cost figures of the functions' state; ``cost_left`` is None in a run without a hard limit on cost."""
         names = sorted({v for v in models.values() if v} | (set(spawner.models().values()) | {sub_client.role("subagent").model} if spawner else set()))
         return {"prices": prices.public(names) if prices is not None else {}, "cost_used": COST.shown(book.units() + (sub_units() if spawner else 0)),
                 "cost_left": None if budget is None else COST.shown(max(0, budget.left())), "step_cost": a.step_cost(),

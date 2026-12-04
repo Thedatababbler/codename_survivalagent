@@ -269,6 +269,22 @@ def main() -> int:
             only["counts"]["compactions"] == 0 and only["_summary_calls"] == 0 and (only["cost"]["by_role"].get("summary") or {}).get("cost", 0) == 0
             and only["constraints"]["truncations"] >= 1 and only["policy"]["fallbacks"] == 0 and only["exit_status"] == "StreamEnded" and graded(only)
             and bad["counts"]["compactions"] == 0)
+        # ---- 2026-12-04 (second): the fixed decide asks before every model call; the function decides; a failed delivery is not handed over again
+        wide = run("wide", "cb_skills_handoff_only", handoff=True, allow_fold=False, max_handoffs=500)
+        hw = wide["handoff"]
+        asked = wide["policy"]["calls"].get("handoff", 0)
+        notes["the fixed decide, handoffs never used up"] = {"model_calls": wide["counts"]["calls"], "calls_of_handoff": asked, "handoffs": hw["handoffs"],
+                                                            "failed": hw["handoffs_failed"], "old_rule_handoffs": hq["handoffs"],
+                                                            "times_carried_max": max(h["times_carried"] for h in hw["handed"]), "refused": why(wide)}
+        checks["the fixed decide asks for a handoff before every model call while handoffs are left (the function is called once per model call); only the calls that find an answered delivery large enough start a sub-agent and are counted; no delivery is handed over twice"] = (
+            asked == wide["counts"]["calls"] and 3 <= hw["handoffs"] == wide["_sub_calls"] < asked and hw["handoffs"] >= hq["handoffs"]
+            and all(h["times_carried"] == 1 for h in hw["handed"]) and wide["constraints"]["refused"] == [] and wide["policy"]["fallbacks"] == 0
+            and wide["counts"]["compactions"] == 0 and wide["_summary_calls"] == 0)
+        checks["a delivery whose handoff failed is marked and not handed over again: with a sub-agent that makes everything up, every counted handoff is on another delivery"] = (
+            all(h["times_carried"] == 1 for h in hf["handed"]) and len([k_ for k_ in hf["scratch_numbers"] if k_.startswith("failed_")]) == hf["handoffs_failed"] == 4)
+        dec = {n: POLICY.functions_of(load_skillset(ROOT / "configs" / n))["decide"] for n in ("cb_skills_handoff_only", "cb_skills_both")}
+        checks["neither fixed decide reads the growth of the context any more; the one of the group with both asks for the handoff before the compaction"] = (
+            all("growth" not in d_ for d_ in dec.values()) and dec["cb_skills_both"].index('return "handoff"') < dec["cb_skills_both"].index('return "compact"'))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k_, v in checks.items():

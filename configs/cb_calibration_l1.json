@@ -1,0 +1,11 @@
+{
+ "_comment": "Calibration of the hard limits on the second selection task of e7, log_triage L3200 (user decision 2026-12-04, second; docs/CONTEXTBENCH.md section 31.13). First pi_0 and e6's g01 without a cost limit, three seeds each, on the unified interface (--arm evolved --handoff, the code path of the no-regression check). C is the median cost of pi_0's three runs (not g01's: g01 cost 1.89 x pi_0 on L6400, a limit taken from it would not bind). F is the median number of folds of g01's three runs and the fold limit half of it rounded up, the handoff limit half of the level's operations rounded up -- as on needle_retention. Then the four fixed groups under the limits, two seeds each: the share of C starts at `shares[0]`; if the parent (the group `both`) answers no question at all on either seed, the share is raised to the lowest later step at which g01's own runs without a limit had paid for the first question, and from there one step at a time. `free_token_cap`: the safety cap of one run without a cost limit (g01's L6400 run used 3.73M). A run under a cost limit cannot use more prompt tokens than the limit buys at the executor's input price; its cap is that figure. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002.",
+ "family": "log_triage", "level": "L3200",
+ "free_seeds": [1001, 1002, 1003], "seeds": [1001, 1002],
+ "free_groups": [{"name": "pi0", "skills": "configs/cb_skills_pi0"}, {"name": "e6-g01", "skills": "configs/cb_skills_e6_g01"}],
+ "cost_from": "pi0", "folds_from": "e6-g01", "parent": "both",
+ "shares": [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0],
+ "group_order": ["both", "fold_only", "none", "handoff_only"],
+ "free_token_cap": 4000000, "max_tokens": 18000000, "parallel": 4,
+ "models": {"executor": "gpt-5.6-luna", "summary": "gpt-5.6-luna"}
+}

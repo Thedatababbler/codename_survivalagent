@@ -5,6 +5,7 @@ SPENDS QUOTA.
     uv run python scripts/cb_calibrate_constraints.py --out outputs/cb_calib/c1            # the runs; can be resumed
     uv run python scripts/cb_calibrate_constraints.py --out outputs/cb_calib/c1 --report   # the tables only
     uv run python scripts/cb_calibrate_constraints.py --plan                               # what would run (spends nothing)
+    ... --config configs/cb_calibration_c2.json                                           # another calibration's settings
 
 Settings: configs/cb_calibration_c1.json (levels, seeds, the measured cost C and folds F of each level, the two
 shares of C) and configs/cb_constraint_groups.json (the four fixed groups). Every run has a hard limit on cost
@@ -78,11 +79,13 @@ def curve(trace: list[list], total_ops: int, limit: float) -> list[float]:
     return out
 
 
-def report(out: Path, cfg: dict, groups: dict[str, dict]) -> dict:
+def report(out: Path, cfg: dict, groups: dict[str, dict], batches: list[dict] | None = None) -> dict:
+    """``batches``: the batches to report (default: those of the plan); each with "round", "group", "level", "share",
+    "cost_limit", "max_folds", "max_handoffs"."""
     from survival import cb_run as RUN
 
     rows = []
-    for b in plan(cfg, groups):
+    for b in (plan(cfg, groups) if batches is None else batches):
         for ln in lines_of(out, b["round"]):
             r = json.loads((RUN.OUT / f"{out.name}-{b['round']}" / ln["run"] / "result.json").read_text())
             k, ho, cost = r["constraints"] or {}, r.get("handoff") or {}, r.get("cost") or {}
@@ -90,6 +93,7 @@ def report(out: Path, cfg: dict, groups: dict[str, dict]) -> dict:
             rows.append({"group": b["group"], "level": b["level"], "share": b["share"], "seed": r["seed"], "run": r["run"], "score": round(float(r["reward"]), 4),
                          "cost": cost.get("total"), "cost_limit": b["cost_limit"], "cost_exhausted": bool(k.get("cost_exhausted")),
                          "ops": f"{r['ops_delivered']}/{r['ops_total']}", "ops_undelivered": k.get("ops_undelivered"),
+                         "answered": (r.get("rewards") or {}).get("n_answered"), "questions": (r.get("rewards") or {}).get("total"),
                          "folds": r["counts"]["compactions"], "max_folds": b["max_folds"], "handoffs": ho.get("handoffs", 0), "max_handoffs": b["max_handoffs"],
                          "handoffs_failed": ho.get("handoffs_failed", 0),
                          "selected_again": sum(1 for h in ho.get("handed") or [] if h["times_carried"] > 1),
@@ -116,7 +120,7 @@ def report(out: Path, cfg: dict, groups: dict[str, dict]) -> dict:
     # ran under 0.7 x C only, so the cells under 0.5 x C are set against it too). e6's g01 without limits scored 1.0.
     for name, c in cells.items():
         level = name.split(" ")[0]
-        base = cells.get(f"{level} x0.7 none")
+        base = cells.get(f"{level} {name.split(' ')[1]} none") or cells.get(f"{level} x0.7 none")
         if base and not name.endswith(" none"):
             c["none_mean"] = base["mean"]
             c["gap_closed"] = round((c["mean"] - base["mean"]) / (1.0 - base["mean"]), 4) if base["mean"] < 1.0 else None
@@ -130,8 +134,9 @@ def main() -> int:
     ap.add_argument("--out", default="")
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--config", default=str(CONFIG), help="the calibration's settings (default: configs/cb_calibration_c1.json)")
     a = ap.parse_args()
-    cfg = json.loads(CONFIG.read_text())
+    cfg = json.loads(Path(a.config).read_text())
     check(cfg)
     groups = {g["name"]: g for g in json.loads(GROUPS.read_text())["groups"]}
     if a.plan:

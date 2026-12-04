@@ -8,8 +8,8 @@ through ``survival.lh.backends.Client`` (the program's own token counts, the pri
 works through a shell in a sandboxed directory of its own (``survival.lh.toolenv.ToolEnv`` without the retrieval
 commands): the agent user, no network, nothing of the run readable.
 
-Limits. ContextBench runs have no hard limit on cost (a stream cut in the middle cannot be graded), so a sub-agent's
-cost limit is the smallest of: what ``tools.spawn`` asked for, the configured largest, and what the configured share
+Limits. A ContextBench run may have a hard limit on cost (2026-12-03; then a sub-agent books against the run's
+budget as well). A sub-agent's own cost limit is the smallest of: what ``tools.spawn`` asked for, the configured largest, and what the configured share
 of the tokens left under the run's safety cap can buy at the model's cheaper price (so its tokens can never take
 the run past its cap). Its tokens are booked on the run's ledger as they are counted here.
 """

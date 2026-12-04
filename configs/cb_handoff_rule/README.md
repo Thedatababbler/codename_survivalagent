@@ -11,8 +11,14 @@ The wording was confirmed by the user on 2026-12-04, with the check of the resul
   instruction gives it, that nothing has to be kept, leaves the context as it was (a failed handoff).
   When the rest of the context alone is already at the window, nothing is handed over (no sub-agent, nothing counted):
   the rewritten context would still be over the window.
-- `decide_handoff_only.py`: hand off when the step before added 5% of the window or more (and at the first steps).
-- `decide_both.py`: e6 g01's `decide` (which is pi_0's) with the same condition in front of the compaction trigger.
+  A delivery whose handoff failed is marked in the scratch (`failed_<tokens>_<characters>`) and is not handed over
+  again; the next call takes the newest delivery that has not failed.
+- `decide_handoff_only.py`: asks for a handoff before every model call while handoffs are left (user decision
+  2026-12-04, second). Whether there is anything to hand over is `handoff`'s to decide: it returns the context as it
+  is, without a sub-agent, when no answered delivery is large enough -- that is not counted and costs nothing.
+  (Until 2026-12-04 the condition was "the step before added 5% of the window or more"; after a handoff the net
+  growth is about 0, so it fired every other step at most and never again once the context was at the window.)
+- `decide_both.py`: e6 g01's `decide` (which is pi_0's) with the same request in front of the compaction trigger.
 
 `scripts/cb_build_constraint_groups.py` puts them into `configs/cb_skills_handoff_only` (pi_0's documents) and
 `configs/cb_skills_both` (e6 g01's documents). Do not edit the generated directories.

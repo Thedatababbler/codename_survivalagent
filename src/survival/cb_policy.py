@@ -525,6 +525,8 @@ class Policy:
         self.child = Child(self.sources, self.run_dir / "policy", open_builtins=open_builtins, trace=trace) if sandboxed else None
         self.local = None if sandboxed else CHILD.load(self.sources)
         self.scratch: dict[str, Any] = {}                # one per run, empty at its start
+        self.handed: list[dict[str, Any]] = []           # one entry per handoff that started a sub-agent (2026-12-04)
+        self._carried: dict[str, int] = {}
         self.pi0_scratch: dict[str, Any] = {}
         self.calls = {n: 0 for n in ALL}
         self.fallbacks: list[dict[str, Any]] = []
@@ -688,6 +690,7 @@ class Policy:
             if any(ln not in known for ln in _lines(brief) | _lines(carry)):
                 raise Failure("tool", "spawn: the brief or the carry holds a line that is neither the context's nor a summarize reply's")
             spent["spawns"] += 1
+            spent.setdefault("carries", []).append(carry)
             result = self.spawner(LH.with_instruction(instr, brief), carry, tb, ms, win, model)
             spent["results"].append(result)
             return result
@@ -863,9 +866,11 @@ class Policy:
             new, failed = None, f.kind
         if spent["p"] or spent["c"]:
             agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
-        if spent["spawns"]:
+        if spent["spawns"]:                             # a handoff is counted only when a sub-agent was started
             self.handoffs += 1
-            self.handoffs_failed += sum(1 for r in spent["results"] if LH_FAILED in r) + (spent["spawns"] - len(spent["results"]))
+            n_failed = sum(1 for r in spent["results"] if LH_FAILED in r) + (spent["spawns"] - len(spent["results"]))
+            self.handoffs_failed += n_failed or (1 if new is None else 0)   # 2026-12-04: one that left the context as it was failed
+            self.handed.append(self._handed(agent, spent, new))
         if new is None:
             agent.events.append({"event": "handoff_failed", "call": agent.n_calls, "reason": failed or "unchanged", "subagents": spent["spawns"],
                                  "ops": agent.source.n_delivered})
@@ -882,6 +887,24 @@ class Policy:
                              "kept_tokens": agent.window.count(new[lead:])})
         agent.ledger.note("handoff_done", session=agent.name, why=why, subagents=spent["spawns"])
         return True
+
+    def _handed(self, agent: Any, spent: dict[str, Any], new: list[dict] | None) -> dict[str, Any]:
+        """Figures of one handoff that started a sub-agent (2026-12-04): the size of what was carried, of what took
+        its place, the lines of the result that are not lines of what was carried, whether the same text was carried
+        before in this run."""
+        import hashlib
+
+        carries, results = spent.get("carries") or [], spent["results"]
+        carry = "\n".join(carries)
+        key = hashlib.sha256(carry.encode("utf-8")).hexdigest()
+        self._carried[key] = self._carried.get(key, 0) + 1
+        ids = {id(m) for m in agent.messages}
+        src = _lines(carry)
+        return {"call": agent.n_calls, "ops": agent.source.n_delivered, "carried_tokens": agent.window.count([{"role": "user", "content": carry}]),
+                "placed_tokens": None if new is None else agent.window.count([m for m in new if id(m) not in ids]),
+                "changed": new is not None, "times_carried": self._carried[key],
+                "result_lines": sum(len(_lines(r)) - (1 if r.startswith(RESULT_MARK) else 0) for r in results),
+                "lines_not_in_carried": sum(1 for r in results for ln in _lines(r) if ln not in src and ln != RESULT_MARK and LH_FAILED not in ln)}
 
     # ------------------------------------------------------------------ remind
 
@@ -923,6 +946,7 @@ class Policy:
         """The figures of the two functions of 2026-12-02 (kept apart from ``record``, which the golden replay compares)."""
         o = self.observed
         return {"handoffs": self.handoffs, "handoffs_failed": self.handoffs_failed, "handoff_allowed": self.spawner is not None,
+                "handed": list(self.handed), "scratch_numbers": {k: v for k, v in self.scratch.items() if isinstance(v, (int, float)) and not isinstance(v, bool)},
                 "max_handoffs": self.max_handoffs, "diagnostics": list(self.diagnostics),
                 "subagents": list(getattr(self.spawner, "subs", []) or []),
                 "observe": {"tokens_before": o[0], "tokens_after": o[1], "ratio": round(o[1] / o[0], 4) if o[0] else None}}

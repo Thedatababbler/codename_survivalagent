@@ -41,7 +41,8 @@ DEAR_SUMMARY = COST.Prices({"scripted-exec": (U(3), U(15)), "scripted-sum": (U(6
 MODELS = {"executor": "scripted-exec", "summary": "scripted-sum"}
 SUB_ROLE = Role("subagent", "fake", "vllm", "fake-subagent", "tiktoken:o200k_base", {"temperature": 0.0, "top_p": 1.0}, 400)
 FAMILY, LEVEL = "needle_retention", "K4-C24"
-KEPT = "FINAL ANSWER: kept-line-one\nkept-line-two"
+CARRIED = "[Carried over from the sender's context]"
+MADE_UP = "made-up line that the material never held"
 
 
 def main() -> int:
@@ -53,9 +54,21 @@ def main() -> int:
     notes: dict[str, object] = {}
     seen_by_sub: list[list[dict]] = []
     try:
+        mode = ["real"]                                  # what the scripted sub-agent answers with
+        picked: list[list[str]] = []
+
         def sub_script(req):
             seen_by_sub.append(req["messages"])
-            return KEPT
+            sent = req["messages"][1]["content"]
+            body = [ln for ln in sent[sent.index(CARRIED):].split("\n")[1:] if ln.strip()]
+            if mode[0] == "fake":
+                return "FINAL ANSWER: " + MADE_UP + "\n" + MADE_UP + " (second)"
+            if mode[0] == "nothing":
+                return "FINAL ANSWER: Nothing in this material has to be kept."
+            short = [ln for ln in body if len(ln) < 400] or body
+            a, b = short[0], short[-1]
+            picked.append([a, b])
+            return "FINAL ANSWER: " + b + "\n" + MADE_UP + "\n" + a      # out of order, with a line of its own
 
         def run(name: str, skills_dir: str | None, *, prices=PRICES, **cfg):
             n_sum = [0]
@@ -173,7 +186,7 @@ def main() -> int:
             len(first) == 3 and first[2]["content"].startswith("[limit]") and sent.startswith("Another agent is working on the task described below")
             and sent.count(task) == 1 and "[Carried over from the sender's context]" in sent
             and sent.index(task) < sent.index("[Carried over from the sender's context]")
-            and len(results) == 1 and "kept-line-one\nkept-line-two" in str(results[0]["content"])
+            and len(results) >= 1 and any(picked[0][0] + "\n" + picked[0][1] in str(m["content"]) for m in results)
             and not any(str(m.get("content") or "") == carried for m in with_result)        # the delivery itself is gone from the context
             and len(carried) > 2000)
         checks["the fixed rule's text: worded generally (it passes the rules of a summary instruction and the checks of a function an evolver sends), names no task, and the two groups that hand off carry the same handoff function"] = (
@@ -211,6 +224,51 @@ def main() -> int:
         notes["an instruction with a task term"] = bad["policy"]["fallback_reasons"]
         checks["tools.spawn's instruction is the function's own text and is held to the rules of a summary instruction: one that names a marker of a task is refused, no sub-agent starts, and the call falls back"] = (
             len(seen_by_sub) == n_before and bad["handoff"]["handoffs"] == 0 and bad["policy"]["fallback_reasons"].get("handoff: tool", 0) >= 1)
+
+        # ---- 2026-12-04: the result is checked line by line; a handoff is counted only with a sub-agent; no fold in the handoff-only group
+        every = lambda r: "\n".join(p.read_text() for p in sorted((work / r["round"] / r["run"] / "agent" / "context_snapshots").glob("turn-*.json")))  # noqa: E731
+        hd = ho["handed"]
+        notes["line check (the 3 handoffs above)"] = {"handed": hd, "scratch": ho["scratch_numbers"]}
+        checks["the rule checks the result line by line: lines of the delivery are kept in the delivery's order, a line the sub-agent made up never enters the context, and the dropped lines are counted (by the function and, apart from it, by the program)"] = (
+            MADE_UP not in every(hand) and len(hd) == 3 and all(h["changed"] and h["lines_not_in_carried"] == 1 and h["times_carried"] == 1
+                                                                and h["placed_tokens"] < h["carried_tokens"] for h in hd)
+            and ho["scratch_numbers"].get("dropped_lines") == sum(h["lines_not_in_carried"] for h in hd) == 3)
+        mode[0] = "fake"
+        fake = run("fake", "cb_skills_handoff_only", handoff=True, allow_fold=False, max_handoffs=4)
+        hf = fake["handoff"]
+        notes["a sub-agent that makes everything up"] = {"handoffs": hf["handoffs"], "failed": hf["handoffs_failed"], "handed": hf["handed"][:4], "scratch": hf["scratch_numbers"],
+                                                         "compactions": fake["counts"]["compactions"], "summary_calls": fake["_summary_calls"], "truncations": fake["constraints"]["truncations"]}
+        checks["a sub-agent whose lines are all its own: nothing of it enters the context, every such handoff is a failed one and leaves the context as it was, it still counts against the limit and its cost is charged, and no compaction follows"] = (
+            MADE_UP not in every(fake) and hf["handoffs"] == 4 and hf["handoffs_failed"] == 4 and all(not h["changed"] and h["placed_tokens"] is None for h in hf["handed"])
+            and hf["scratch_numbers"].get("nothing_usable") == 4 and fake["cost"]["by_role"]["subagent"]["cost"] > 0
+            and fake["counts"]["compactions"] == 0 and fake["_summary_calls"] == 0 and fake["policy"]["fallbacks"] == 0 and graded(fake))
+        mode[0] = "nothing"
+        nothing = run("nothing", "cb_skills_handoff_only", handoff=True, allow_fold=False, max_handoffs=4)
+        hn = nothing["handoff"]
+        notes["a sub-agent that says nothing has to be kept"] = {"handoffs": hn["handoffs"], "failed": hn["handoffs_failed"], "handed": hn["handed"][:2]}
+        checks["a sub-agent that answers with the line the instruction gives it for 'nothing to keep': the delivery is replaced by that one line, and the handoff is not a failed one"] = (
+            hn["handoffs"] == 4 and hn["handoffs_failed"] == 0 and all(h["changed"] and h["placed_tokens"] < 40 for h in hn["handed"])
+            and "Nothing in this material has to be kept." in every(nothing))
+        mode[0] = "real"
+        only = run("only", "cb_skills_handoff_only", handoff=True, allow_fold=False, max_handoffs=12)
+        hq = only["handoff"]
+        log = [json.loads(x) for x in (work / "only" / only["run"] / "policy" / "policy_log.jsonl").read_text().splitlines()] if (work / "only" / only["run"] / "policy" / "policy_log.jsonl").is_file() else []
+        notes["only: debug"] = {"keys": sorted(only.keys()), "sub0": hq["subagents"][:1], "by_role": only["cost"]["by_role"], "fallbacks": only["policy"]["fallbacks"], "reasons": only["policy"]["fallback_reasons"],
+                                "ended": only["exit_status"], "bad_compactions": bad["counts"]["compactions"], "log_events": sorted({str(x.get("event")) for x in log})[:20]}
+        only["_first_handoff_call_spawned"] = None
+        notes["handoff only, the fixed rule's own decide"] = {"handoffs": hq["handoffs"], "sub_calls": only["_sub_calls"], "failed": hq["handoffs_failed"],
+                                                             "calls_of_handoff": only["policy"]["calls"].get("handoff"), "first": hq["handed"][:1],
+                                                             "compactions": only["counts"]["compactions"], "summary_calls": only["_summary_calls"],
+                                                             "truncations": only["constraints"]["truncations"], "sub_cost": only["cost"]["by_role"]["subagent"]["cost"],
+                                                             "times_carried_max": max(h["times_carried"] for h in hq["handed"])}
+        checks["a handoff is counted only when a sub-agent was started: the function is called more often than that (the first step of the run among them, when there is nothing to hand over), those calls count nothing and cost nothing, and the sub-agents' cost is that of the counted ones"] = (
+            only["policy"]["calls"].get("handoff", 0) > hq["handoffs"] == only["_sub_calls"] == len(hq["handed"]) == len(hq["subagents"]) >= 3
+            and hq["handoffs"] <= 12
+            and abs(only["cost"]["by_role"]["subagent"]["cost"] - sum(s["cost"] for s in hq["subagents"])) < 1e-6)
+        checks["the handoff-only group over a whole run: when the context is over the window the oldest messages are cut as in the group without management; no compaction and no summary call at any point, also after the handoffs are used up"] = (
+            only["counts"]["compactions"] == 0 and only["_summary_calls"] == 0 and (only["cost"]["by_role"].get("summary") or {}).get("cost", 0) == 0
+            and only["constraints"]["truncations"] >= 1 and only["policy"]["fallbacks"] == 0 and only["exit_status"] == "StreamEnded" and graded(only)
+            and bad["counts"]["compactions"] == 0)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k_, v in checks.items():

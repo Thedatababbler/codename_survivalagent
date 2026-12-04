@@ -1471,3 +1471,28 @@ def decide(state):
 
 不能只用保留关键行，至少加入日志查询。校准回报里给出把日志查询纳入后的用量估计。
 
+### 31.8 规则确认与三处修改（用户 2026-12-04；`docs/survival_local_handoff.md` §13）
+
+固定交接规则由用户确认可用，改三处后校准。现行全文以 `configs/cb_handoff_rule/handoff.py` 为准（§31.4 里贴的是修改前的版本）。
+
+1. **逐行核对子智能体的返回**（在 `handoff` 函数里）：结果按行拆开，只保留原文里逐字存在的整行，按原文顺序排列，其余丢弃；丢弃行数累计在 `scratch["dropped_lines"]`。
+   过滤后为空时：子智能体若只回复了指示里给定的那一行（`Nothing in this material has to be kept.`），该段内容换成这一行；否则按交接失败处理，上下文不变（`scratch["nothing_usable"]`）。
+   为了能判定"明确表示"，指示的最后一句由"say so in one line"改为"reply with this one line and nothing else: Nothing in this material has to be kept."——**这是对已确认文字的一处改动**。
+2. **交接只在真正启动子智能体时计数**（程序原本如此，补了正对照）。启动了子智能体而上下文未变的交接计为失败（`handoffs_failed`）。
+   程序另外为每次交接记录：携带内容的 token 数、替换后的 token 数、结果里不属于原文的行数、同一段内容是第几次被携带（`handoff.handed`）。
+3. **"只许交接"组不压缩、不总结**：折叠上限为 0，溢出时只截断最旧的消息。
+4. 正对照中发现并修掉一个问题：上下文其余部分已经到窗口时，交接后仍然超窗，会被判为函数出错（规则 1）并退回。规则现在事先判断：其余部分加上预留的回复放不下窗口时，不交接（不启动子智能体、不计数）。
+
+正对照 `scripts/positive_control_constraints.py` 19/19（新增 5 条：编造的行不进入上下文且两边计数一致；全部编造时交接失败、上下文不变、不触发压缩；"无需保留"的一行；只在启动子智能体时计数；"只许交接"组全程压缩 0 次、总结调用 0 次）。
+
+### 31.9 数独那次写文件的尝试（用户 2026-12-04 第 6 项）
+
+g01 的数独 t100 运行（种子 2001）里，执行者在第 29 步前后试图把棋盘写到 `/tmp/board`，被沙盒拦下。
+
+- **总结指示里没有**任何关于文件、磁盘、保存的话。
+- **提醒文字里有**，而且 g01 与 π_0 的提醒文字逐字相同（e6 没有改 `remind`）：
+  - 压缩之后的提醒："...no longer in your context; **files you wrote are still on disk**. ... Signs of a bad compaction: something a later operation needs is neither in the summary, nor in the recent turns, **nor on disk**."
+  - 上下文将满时的提醒："**put what you must not lose where it survives**, then run `compact`."（这次运行里这一条没有触发过，`reminders` = 0）
+- 压缩之后的提醒每次压缩都会出现：g01 压缩 53 次，π_0 压缩 24 次，所以 g01 的执行者看到"files you wrote are still on disk"的次数是 π_0 的两倍多。π_0 的同一次运行里没有写文件的尝试。
+- 这只是相关，没有做对照实验；能确定的是这句话存在、来自 π_0 的固定文字，并且与数独的任务说明（禁止把棋盘写进文件）相抵触。
+

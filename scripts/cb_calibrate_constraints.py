@@ -91,7 +91,13 @@ def report(out: Path, cfg: dict, groups: dict[str, dict]) -> dict:
                          "cost": cost.get("total"), "cost_limit": b["cost_limit"], "cost_exhausted": bool(k.get("cost_exhausted")),
                          "ops": f"{r['ops_delivered']}/{r['ops_total']}", "ops_undelivered": k.get("ops_undelivered"),
                          "folds": r["counts"]["compactions"], "max_folds": b["max_folds"], "handoffs": ho.get("handoffs", 0), "max_handoffs": b["max_handoffs"],
-                         "handoffs_failed": ho.get("handoffs_failed", 0), "subagent_cost_share": round(sub / cost["total"], 4) if cost.get("total") else None,
+                         "handoffs_failed": ho.get("handoffs_failed", 0),
+                         "selected_again": sum(1 for h in ho.get("handed") or [] if h["times_carried"] > 1),
+                         "handed_tokens_before_after": [[h["carried_tokens"], h["placed_tokens"]] for h in ho.get("handed") or []],
+                         "dropped_lines": (ho.get("scratch_numbers") or {}).get("dropped_lines", 0),
+                         "lines_not_in_carried": sum(h["lines_not_in_carried"] for h in ho.get("handed") or []),
+                         "nothing_usable": (ho.get("scratch_numbers") or {}).get("nothing_usable", 0),
+                         "subagent_cost_share": round(sub / cost["total"], 4) if cost.get("total") else None,
                          "truncations": k.get("truncations"), "refused": len(k.get("refused") or []), "summaries_refused": k.get("summaries_refused"),
                          "fell_back": (r.get("policy") or {}).get("fallbacks", 0), "ended": r["exit_status"],
                          "prompt_tokens": r["tokens"]["prompt"], "completion_tokens": r["tokens"]["completion"],
@@ -106,6 +112,14 @@ def report(out: Path, cfg: dict, groups: dict[str, dict]) -> dict:
         c["runs"] += 1
     for c in cells.values():
         c["mean"] = round(sum(c["scores"].values()) / len(c["scores"]), 4)
+    # the share of the gap to a full score that a group closes over the group without management (same level; that group
+    # ran under 0.7 x C only, so the cells under 0.5 x C are set against it too). e6's g01 without limits scored 1.0.
+    for name, c in cells.items():
+        level = name.split(" ")[0]
+        base = cells.get(f"{level} x0.7 none")
+        if base and not name.endswith(" none"):
+            c["none_mean"] = base["mean"]
+            c["gap_closed"] = round((c["mean"] - base["mean"]) / (1.0 - base["mean"]), 4) if base["mean"] < 1.0 else None
     rep = {"runs": rows, "cells": cells, "prompt_tokens_used": sum(r["prompt_tokens"] for r in rows)}
     (out / "report.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")
     return rep

@@ -7,15 +7,14 @@
 
 Settings: configs/cb_calibration_l1.json and configs/cb_constraint_groups.json (the four fixed groups).
 
-1. The runs without a cost limit: each group of ``free_groups`` once per seed of ``free_seeds``. C is the median
+1. The runs without a cost limit: each group of ``free_groups`` once per seed of its ``seeds``. C is the median
    cost of the group ``cost_from``, F the median number of folds of the group ``folds_from``; the fold limit is half
    of F rounded up, the handoff limit half of the level's operations rounded up.
-2. The parent (the group ``parent``) under the limits at the first share of C, once per seed of ``seeds``. If it
-   answers no question at all, the share goes up: first to the lowest step at which the runs of ``folds_from``
-   without a limit had paid for the operation after the first question (a prediction from their cost curves; the
-   steps below it are not run), then one step at a time.
-3. The other groups at the share the parent ended at.
+2. The parent (the group ``parent``) under the limits, one run (the first seed) per share of C in ``shares``, in
+   order, until it answers at least one question; that share is the one chosen (user decision 2026-12-05).
+3. At the chosen share: the parent on the other seeds, then the groups of ``group_order`` on every seed.
 
+Before every batch the estimate of its prompt tokens and what is left of the cap are printed (``ESTIMATE ...``).
 The cap of the whole calibration is in prompt tokens as the server counts them and holds strictly: a batch starts
 only when what is left covers what its runs are expected to use; otherwise the calibration stops and says what is
 missing. It stops at a void run, a breach warning, and a run that used its whole token cap. Run from a fixed commit.
@@ -43,7 +42,7 @@ GROUPS = ROOT / "configs" / "cb_constraint_groups.json"
 
 
 def check(cfg: dict) -> None:
-    seeds = [*cfg["free_seeds"], *cfg["seeds"]]
+    seeds = [*cfg["seeds"], *(x for g in cfg["free_groups"] for x in g["seeds"])]
     if cfg["level"] in CAL.FORBIDDEN_LEVELS or any(CAL.FORBIDDEN_SEEDS(int(s)) for s in seeds):
         raise SystemExit("the calibration names a level or a seed it must not use (K8-C60; seeds from 2001 up, 3001-3002 among them)")
 
@@ -77,17 +76,17 @@ def measured(cfg: dict, rows: list[dict]) -> dict | None:
     """C, F and the limits, once every run without a limit is there."""
     by = lambda name: [r for r in rows if r["group"] == name]  # noqa: E731
     cost, folds = by(cfg["cost_from"]), by(cfg["folds_from"])
-    if len(cost) < len(cfg["free_seeds"]) or len(folds) < len(cfg["free_seeds"]):
+    need = {g["name"]: len(g["seeds"]) for g in cfg["free_groups"]}
+    if len(cost) < need[cfg["cost_from"]] or len(folds) < need[cfg["folds_from"]]:
         return None
     ops = {r["ops_total"] for r in rows}
     if len(ops) != 1:
         raise SystemExit(f"the level's instances do not have the same number of operations: {sorted(ops)}")
     n = ops.pop()
     C, F = statistics.median(r["cost"] for r in cost), statistics.median(r["folds"] for r in folds)
-    paid = [r["cost_when_first_question_answered"] for r in folds if r["seed"] in cfg["seeds"] and r["cost_when_first_question_answered"]]
+    paid = [r["cost_when_first_question_answered"] for r in folds if r["cost_when_first_question_answered"]]
     return {"C": C, "F": F, "max_folds": math.ceil(F / 2), "operations": n, "max_handoffs": math.ceil(n / 2),
-            "cost_of_folds_from_when_first_question_answered": paid,
-            "predicted_share": (math.ceil(10 * max(paid) / C - 1e-9) / 10) if paid else None}
+            "cost_of_folds_from_when_first_question_answered": paid}
 
 
 def batch_of(cfg: dict, groups: dict[str, dict], m: dict, group: str, share: float) -> dict:
@@ -104,7 +103,7 @@ def batch_of(cfg: dict, groups: dict[str, dict], m: dict, group: str, share: flo
 
 
 def done_batches(out: Path, cfg: dict, groups: dict[str, dict], m: dict) -> list[dict]:
-    return [b for share in cfg["shares"] for g in cfg["group_order"] for b in [batch_of(cfg, groups, m, g, share)] if CAL.lines_of(out, b["round"])]
+    return [b for share in cfg["shares"] for g in [cfg["parent"], *cfg["group_order"]] for b in [batch_of(cfg, groups, m, g, share)] if CAL.lines_of(out, b["round"])]
 
 
 def report(out: Path, cfg: dict, groups: dict[str, dict]) -> dict:
@@ -129,7 +128,7 @@ def main() -> int:
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     check(cfg)
-    groups = {g["name"]: g for g in json.loads(GROUPS.read_text())["groups"]}
+    groups = {g["name"]: g for g in [*json.loads(GROUPS.read_text())["groups"], *cfg.get("extra_groups", [])]}
     out = Path(a.out).resolve()
     if a.report:
         print(json.dumps(report(out, cfg, groups), indent=1))
@@ -152,10 +151,12 @@ def main() -> int:
     CB.ensure()
     prices = COST.load()
     in_price = prices.of(cfg["models"]["executor"])[0] / COST.SCALE     # of one prompt token, in the unit of a cost limit
+    hs = RUN.handoff_settings()
+    cheapest = min([prices.of(cfg["models"]["executor"])[0], *(prices.of(v["model"])[0] for v in (hs.get("subagent_models") or {}).values())]) / COST.SCALE
     for g in [*groups.values(), *cfg["free_groups"]]:
         if g["skills"]:
             POLICY.functions_of(load_skillset(ROOT / g["skills"]))
-    for seed in {*cfg["free_seeds"], *cfg["seeds"]}:
+    for seed in {*cfg["seeds"], *(x for g in cfg["free_groups"] for x in g["seeds"])}:
         CB.instance(cfg["family"], cfg["level"], seed)
     state_file = out / "state.json"
     st = json.loads(state_file.read_text()) if state_file.is_file() else {"prices": prices.sha256, "stopped": "", "steps": []}
@@ -166,6 +167,9 @@ def main() -> int:
 
     def used() -> int:
         return sum(ln["prompt_tokens"] for rid in all_rounds for ln in CAL.lines_of(out, rid))
+
+    for g in cfg["free_groups"]:                              # everything that is already there counts against the cap
+        all_rounds.append(f"free-{g['name']}")
 
     def run(rid: str, arm: str, skills: str, skills_id: str, flags: list[str], seeds: list[int], cap: int, expect: int) -> str:
         """The missing runs of one batch; why the calibration must stop ('' when it need not)."""
@@ -179,6 +183,7 @@ def main() -> int:
         if left < expect * len(todo):
             return (f"token cap of the calibration: {used()} of {cfg['max_tokens']} used; {left} left, {len(todo)} run(s) of {rid} are expected to "
                     f"use about {expect} each")
+        print(f"ESTIMATE {rid}: {len(todo)} run(s), about {expect} prompt tokens each ({expect * len(todo)} together); used {used()} of {cfg['max_tokens']}, {left} left", flush=True)
         cap = min(cap, left // len(todo))                         # the runs of a batch share what is left: the cap holds strictly
         cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", f"{out.name}-{rid}", "--arm", arm, "--tokens", str(cap),
                "--batch-tokens", str(left), "--parallel", str(max(2, int(cfg["parallel"]))), "--min-cap", str(cap), *flags]
@@ -211,50 +216,47 @@ def main() -> int:
 
     # ---- 1. without a cost limit
     stop = ""
-    largest = 0
+    largest = max([0, *(ln["prompt_tokens"] for g in cfg["free_groups"] for ln in CAL.lines_of(out, f"free-{g['name']}"))])
     for i, g in enumerate(cfg["free_groups"]):
-        expect = int(cfg["free_token_cap"] * 0.5) if i == 0 else int(1.6 * largest)       # g01 used 1.54 x pi_0's tokens on L6400
-        stop = run(f"free-{g['name']}", "evolved", g["skills"], g["name"], ["--handoff"], cfg["free_seeds"], cfg["free_token_cap"], expect)
+        expect = int(1.6 * largest) if largest else int(cfg["free_token_cap"] * 0.65)     # g01 used 1.54 x pi_0's tokens on L6400
+        stop = run(f"free-{g['name']}", "evolved", g["skills"], g["name"], ["--handoff"], g["seeds"], cfg["free_token_cap"], expect)
         if stop:
             break
         largest = max([largest, *(ln["prompt_tokens"] for ln in CAL.lines_of(out, f"free-{g['name']}"))])
     m = None if stop else measured(cfg, free_rows(out, cfg))
-    # ---- 2. the parent under the limits, the share going up until it answers a question
-    chosen = None
+
+    def limited(group: str, share: float, seeds: list[int]) -> tuple[dict, str]:
+        b = batch_of(cfg, groups, m, group, share)
+        # a run under a cost limit cannot use more prompt tokens than the limit buys at the cheapest input price of the run;
+        # expected: the executor's prompt tokens are about 0.8 of its cost (pi_0 without a limit: 0.79), sub-agents little here
+        return b, run(b["round"], b["arm"], b["skills"], b["group"], b["flags"], seeds, int(b["cost_limit"] / cheapest) + 1, int(0.8 * b["cost_limit"] / in_price))
+
+    # ---- 2. the parent under the limits: one run per share, in order, until it answers a question
+    chosen = st.get("chosen_share")
     if m:
         st["measured"] = m
         print(json.dumps({"measured": m}), flush=True)
-        shares = list(cfg["shares"])
-        i = 0
-        while not stop and i < len(shares):
-            b = batch_of(cfg, groups, m, cfg["parent"], shares[i])
-            # a run under a cost limit cannot use more prompt tokens than the limit buys; it is expected to use about 0.7 of that
-            stop = run(b["round"], b["arm"], b["skills"], b["group"], b["flags"], cfg["seeds"], int(b["cost_limit"] / in_price) + 1, int(0.7 * b["cost_limit"] / in_price))
+        for share in cfg["shares"]:
+            if stop or chosen is not None:
+                break
+            b, stop = limited(cfg["parent"], share, cfg["seeds"][:1])
             if stop:
                 break
             rs = [result_of(out, b["round"], ln) for ln in CAL.lines_of(out, b["round"])]
             answered = sum(int((r.get("rewards") or {}).get("n_answered") or 0) for r in rs)
-            step = {"share": shares[i], "cost_limit": b["cost_limit"], "answered": answered, "scores": [round(float(r["reward"]), 4) for r in rs],
+            step = {"share": share, "cost_limit": b["cost_limit"], "answered": answered, "scores": [round(float(r["reward"]), 4) for r in rs],
                     "ops": [f"{r['ops_delivered']}/{r['ops_total']}" for r in rs]}
-            st["steps"] = [x for x in st["steps"] if x["share"] != shares[i]] + [step]
+            st["steps"] = [x for x in st["steps"] if x["share"] != share] + [step]
             print(json.dumps({"parent": step}), flush=True)
             if answered > 0:
-                chosen = shares[i]
-                break
-            nxt = i + 1
-            if i == 0 and m["predicted_share"]:                  # from the first share straight to the predicted one
-                nxt = max(nxt, next((j for j, s in enumerate(shares) if s >= m["predicted_share"] - 1e-9), len(shares)))
-            i = nxt
+                chosen = share
         if not stop and chosen is None:
             stop = "the parent answered no question at any share of C in the settings"
-    # ---- 3. the other groups at that share
-    if m and chosen is not None:
+    # ---- 3. at that share: the parent on the other seeds, then the other groups
+    if m and chosen is not None and not stop:
         st["chosen_share"] = chosen
-        for g in cfg["group_order"]:
-            if g == cfg["parent"]:
-                continue
-            b = batch_of(cfg, groups, m, g, chosen)
-            stop = run(b["round"], b["arm"], b["skills"], b["group"], b["flags"], cfg["seeds"], int(b["cost_limit"] / in_price) + 1, int(0.7 * b["cost_limit"] / in_price))
+        for g in [cfg["parent"], *cfg["group_order"]]:
+            _, stop = limited(g, chosen, cfg["seeds"])
             if stop:
                 break
     st["stopped"] = stop

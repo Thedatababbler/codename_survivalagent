@@ -68,8 +68,9 @@ def check_settings(s: dict[str, Any]) -> None:
     if len(set(levels)) != len(levels):
         raise ValueError("the levels of e7's tasks must differ (runs are kept by level and seed)")
     for x in specs:
-        if not (x.get("cost_limit", 0) > 0 and x.get("max_folds", 0) > 0 and x.get("max_handoffs", 0) > 0 and x.get("token_cap", 0) > 0):
-            raise ValueError(f"{x['level']}: a task of e7 needs a cost limit, a fold limit, a handoff limit and a token cap")
+        if not (x.get("cost_limit", 0) > 0 and x.get("max_folds", 0) > 0 and x.get("max_handoffs", 0) > 0 and x.get("token_cap", 0) > 0
+                and x.get("expect_tokens", 0) > 0):
+            raise ValueError(f"{x['level']}: a task of e7 needs a cost limit, a fold limit, a handoff limit, a token cap and the tokens a run is expected to use")
 
 
 def curve(trace: list[list], total_ops: int, limit: float) -> list[float]:
@@ -221,17 +222,29 @@ class E7(E6.E6):
                 "score_improvement": round(gain, 4), "tasks_below_parent": below, "met": bool(gain > s["gate_margin"] + 1e-12 and not below)}
 
     # ------------------------------------------------------------------ running
+    def expect(self, level: str) -> int:
+        """About what one run of a level uses in prompt tokens: 1.15 x the largest run of it so far in this evolution;
+        before any, the figure of the settings (``expect_tokens``: calls x mean context, from the calibrations)."""
+        seen = [r["prompt_tokens"] for c in self.state["combos"].values() for k, rs in c["runs"].items() if k.split(":")[0] == level for r in rs]
+        spec = next(x for x in self.spec.values() if x["level"] == level)
+        return int(1.15 * max(seen)) if seen else int(spec["expect_tokens"])
+
     def batches(self, cid: str, tasks: list[str]) -> str:
         """One run per instance of each named task, the tasks side by side; why the evolution must stop ('' when it
         need not)."""
-        need = sum(self.cap(self.spec[t]["level"]) * len(self.spec[t]["seeds"]) for t in tasks)
+        est = {t: self.expect(self.spec[t]["level"]) * len(self.spec[t]["seeds"]) for t in tasks}
+        need = sum(est.values())
         left = self.s["max_tokens"] - self.used_tokens()
+        self.log("ESTIMATE " + json.dumps({"combination": cid, "tasks": tasks, "prompt_tokens_expected": est, "used": self.used_tokens(),
+                                           "cap": self.s["max_tokens"], "left": left}))
         if left < need:
-            return f"token cap of the evolution: {self.used_tokens()} of {self.s['max_tokens']} used, not enough left for this batch"
+            return (f"token cap of the evolution: {self.used_tokens()} of {self.s['max_tokens']} used, {left} left; this batch is expected to "
+                    f"use about {need}")
+        share = {t: int(left * est[t] / need) for t in tasks}      # the tasks of a batch divide what is left: the cap holds strictly
 
         def one(t: str) -> tuple[list[dict[str, Any]], str]:
             x = self.spec[t]
-            return self.run_batch(cid, self.skills_dir(cid), x["family"], x["level"], list(x["seeds"]), self.cap(x["level"]))
+            return self.run_batch(cid, self.skills_dir(cid), x["family"], x["level"], list(x["seeds"]), self.cap(x["level"]), share[t])
         with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
             got = list(pool.map(one, tasks))
         stop = ""

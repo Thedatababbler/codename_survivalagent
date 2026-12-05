@@ -194,6 +194,9 @@ def main() -> int:
             cmd += ["--skills", str(ROOT / b["skills"]), "--skills-id", b["group"]]
         for s in seeds:
             cmd += ["--run", f"{cfg['family']}:{b['level']}:{s}"]
+        # calls x mean context: under a cost limit a run's prompt tokens were 5.2-5.4 x the limit in the runs with handoffs (2026-12-04)
+        print(f"ESTIMATE {b['round']}: {len(seeds)} run(s), about {int(5.3 * b['cost_limit'])} prompt tokens each ({int(5.3 * b['cost_limit']) * len(seeds)} together); "
+              f"used {used()} of {cfg['max_tokens']}, {left} left", flush=True)
         print(f"batch {b['round']}: {len(seeds)} run(s), cost limit {b['cost_limit']}, folds {b['max_folds']}, handoffs {b['max_handoffs']}", flush=True)
         n0 = len(lines_of(out, b["round"]))
         with (out / "batches" / f"{rid}.log").open("a", encoding="utf-8") as log:

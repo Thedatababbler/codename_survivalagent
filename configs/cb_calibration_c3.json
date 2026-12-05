@@ -1,0 +1,41 @@
+{
+ "_comment": "The parent of e7 (the fixed group `both`, corrected trigger) under 0.5 x C on needle_retention, both levels, seeds 1001-1003 once each (user decision 2026-12-05; docs/CONTEXTBENCH.md section 31.14). C, F and the limits are those of configs/cb_calibration_c1.json. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002.",
+ "family": "needle_retention",
+ "seeds": [
+  1001,
+  1002,
+  1003
+ ],
+ "levels": {
+  "K6-C36": {
+   "C": 154999,
+   "F": 9.5,
+   "max_folds": 5,
+   "operations": 36,
+   "max_handoffs": 18,
+   "token_cap": 907021
+  },
+  "K8-C48": {
+   "C": 268793,
+   "F": 19,
+   "max_folds": 10,
+   "operations": 48,
+   "max_handoffs": 24,
+   "token_cap": 1349065
+  }
+ },
+ "steps": [
+  {
+   "share": 0.5,
+   "groups": [
+    "both"
+   ]
+  }
+ ],
+ "max_tokens": 5000000,
+ "parallel": 4,
+ "models": {
+  "executor": "gpt-5.6-luna",
+  "summary": "gpt-5.6-luna"
+ }
+}

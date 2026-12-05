@@ -43,7 +43,7 @@ from survival.skills import load_skillset
 Complete = Callable[[list[dict]], tuple[str, int, int]]
 # run_batch(combination id, skills dir, level, [seeds], token cap of one run) -> (result.json dicts with "void",
 # "warning", "critical" added; why the batch stopped early, '' when it did not)
-RunBatch = Callable[[str, Path, str, str, list[int], int], tuple[list[dict[str, Any]], str]]
+RunBatch = Callable[..., tuple[list[dict[str, Any]], str]]      # e7 adds a seventh argument: the cap of the whole batch
 
 FUNCTIONS = EVO.UNIFIED
 DOCS = tuple(sorted({POLICY.HOME[n] for n in FUNCTIONS}))

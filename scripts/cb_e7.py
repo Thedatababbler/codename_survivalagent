@@ -80,11 +80,12 @@ def main() -> int:
     require_sandbox("ContextBench evolution e7")
     CB.ensure()
     prices = COST.load()
-    in_price = prices.of(cfg["models"]["executor"])[0] / COST.SCALE      # of one prompt token, in the unit of a cost limit
     s = {**E7.SETTINGS, **cfg["settings"]}
     specs = {**s["tasks"], "T1H": s["hard"]}
-    for x in specs.values():                                # a run under a cost limit cannot use more prompt tokens than the limit buys
-        x["token_cap"] = int(x["cost_limit"] / in_price) + 1
+    hs0 = RUN.handoff_settings()
+    cheapest = min([prices.of(cfg["models"]["executor"])[0], *(prices.of(v["model"])[0] for v in (hs0.get("subagent_models") or {}).values())]) / COST.SCALE
+    for x in specs.values():                                # a run under a cost limit cannot use more prompt tokens than the limit buys at the cheapest input price
+        x["token_cap"] = int(x["cost_limit"] / cheapest) + 1
     E7.check_settings(s)
     by_level = {x["level"]: x for x in specs.values()}
     for x in specs.values():
@@ -104,14 +105,14 @@ def main() -> int:
     complete = evolver_complete(out / "evolver_ledger.jsonl", prices=prices, overrides=cfg["evolver"])
     rounds: list[str] = []
 
-    def run_batch(cid: str, sdir: Path, family: str, level: str, seeds: list[int], cap: int) -> tuple[list[dict], str]:
+    def run_batch(cid: str, sdir: Path, family: str, level: str, seeds: list[int], cap: int, batch_cap: int) -> tuple[list[dict], str]:
         rid = f"{out.name}-{cid}-{level}"                   # a round per level: the tasks of a batch run side by side
         x = by_level[level]
         f = RUN.OUT / rid / "runs.jsonl"
         since = len(f.read_text().splitlines()) if f.is_file() else 0
         cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", "evolved", "--handoff", "--skills", str(sdir),
-               "--skills-id", cid, "--tokens", str(cap), "--parallel", str(max(2, int(cfg["parallel"]))), "--min-cap", str(cap),
-               "--cost-limit", str(x["cost_limit"]), "--max-folds", str(x["max_folds"]), "--max-handoffs", str(x["max_handoffs"])]
+               "--skills-id", cid, "--tokens", str(cap), "--parallel", str(max(2, int(cfg["parallel"]))), "--min-cap", str(min(cap, batch_cap // len(seeds))),
+               "--batch-tokens", str(batch_cap), "--cost-limit", str(x["cost_limit"]), "--max-folds", str(x["max_folds"]), "--max-handoffs", str(x["max_handoffs"])]
         for seed in seeds:
             cmd += ["--run", f"{family}:{level}:{seed}"]
         p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
@@ -132,7 +133,7 @@ def main() -> int:
     evo = E7.E7(out, trial=trial, run_batch=run_batch, complete=complete, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s)
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": models, "evolver": cfg["evolver"]["model"]}), flush=True)
     base = evo.baseline()
-    print(json.dumps({"baseline": base}), flush=True)
+    print("BASELINE " + json.dumps(base), flush=True)
     res = {"stopped": base["stopped"]}
     if not base["stopped"] and not a.baseline_only:
         res = evo.run(a.max_generations)

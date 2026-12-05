@@ -1,5 +1,5 @@
 {
- "_comment": "The two groups that hand off, run again after the fixed rule's trigger was corrected (user decision 2026-12-04, second; docs/CONTEXTBENCH.md section 31.12): 0.7 x C only, both levels, seeds 1001-1003 once each. C, F and the limits are those of configs/cb_calibration_c1.json. The group without management is not run again: the report sets these runs against c1's. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002.",
+ "_comment": "The two groups that hand off, run again after the fixed rule's trigger was corrected (user decision 2026-12-04, second; docs/CONTEXTBENCH.md section 31.12): 0.7 x C only, both levels, seeds 1001-1003 once each. C, F and the limits are those of configs/cb_calibration_c1.json. The group without management is not run again: the report sets these runs against c1's. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002. 2026-12-05: the first cap (6,000,000) stopped it after 8 of 12 runs (5,397,791 used); the user added 5,000,000 for the 4 missing runs, so `max_tokens` is 10,397,791.",
  "family": "needle_retention",
  "seeds": [
   1001,
@@ -33,7 +33,7 @@
    ]
   }
  ],
- "max_tokens": 6000000,
+ "max_tokens": 10397791,
  "parallel": 4,
  "models": {
   "executor": "gpt-5.6-luna",

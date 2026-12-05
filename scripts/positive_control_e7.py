@@ -28,10 +28,10 @@ from survival.skills import load_skillset  # noqa: E402
 
 PARENT = ROOT / "configs" / "cb_skills_both"
 T1 = {"family": "needle_retention", "level": "K6-C36", "seeds": [1001, 1002, 1003], "cost_limit": 108499, "max_folds": 5, "max_handoffs": 18,
-      "token_cap": 542_496, "none_mean": 0.2}
+      "token_cap": 542_496, "expect_tokens": 400_000, "none_mean": 0.2}
 T2 = {"family": "log_triage", "level": "L3200", "seeds": [1001, 1002], "cost_limit": 400000, "max_folds": 9, "max_handoffs": 72,
-      "token_cap": 2_000_001, "none_mean": 0.0}
-HARD = {"family": "needle_retention", "level": "K8-C48", "seeds": [1001, 1002], "cost_limit": 188155, "max_folds": 10, "max_handoffs": 24, "token_cap": 940_776}
+      "token_cap": 2_000_001, "expect_tokens": 1_500_000, "none_mean": 0.0}
+HARD = {"family": "needle_retention", "level": "K8-C48", "seeds": [1001, 1002], "cost_limit": 188155, "max_folds": 10, "max_handoffs": 24, "token_cap": 940_776, "expect_tokens": 700_000}
 SET = {"tasks": {"T1": T1, "T2": T2}, "hard": HARD}
 LIMITED = {"exit_status": "CostExhausted", "ops_delivered": 28, "ops_total": 36,
            "constraints": {"cost_limit": 108499, "cost_exhausted": True, "ops_undelivered": 8, "max_folds": 5, "max_handoffs": 18, "folds": 3,
@@ -55,8 +55,8 @@ def main() -> int:
             asked: list[list[dict]] = []
             it = iter(replies)
 
-            def run_batch(cid, sdir, family, level, seeds, cap):
-                batches.append((cid, family, level, tuple(seeds), cap))
+            def run_batch(cid, sdir, family, level, seeds, cap, batch_cap):
+                batches.append((cid, family, level, tuple(seeds), cap, batch_cap))
                 POLICY.functions_of(load_skillset(sdir))
                 spec = plan.get((cid, level), {})
                 nth = sum(1 for b in batches if b[0] == cid and b[2] == level) - 1
@@ -173,13 +173,20 @@ def main() -> int:
                "ungraded": stops("s-grade", {"over": {"graded_from": "fallback"}}), "fallbacks": stops("s-fb", {"over": many_fb}),
                "handoffs": stops("s-ho", {"over": ho_fail}), "batch": stops("s-batch", {"why": "run r1 used its whole cap"}, level="L3200"),
                "missing": stops("s-miss", {"only": 2}), "clean": stops("s-clean", {}),
-               "tokens": stops("s-cap", {}, {"max_tokens": 10 * 400_000 + 1_000_000})}
+               "tokens": stops("s-cap", {}, {"max_tokens": 10 * 400_000 + 2_000_000})}
         notes["stop reasons"] = why
         checks["stops: a void run; a breach warning; a run not graded from snapshots; more than 20% of a batch's function calls falling back; a batch that stopped on its own; a run without a result -- on either task; a run that used up its cost limit is an ordinary result and stops nothing"] = (
             "void" in why["void"] and "breach" in why["warning"] and "snapshots" in why["ungraded"] and "fell back" in why["fallbacks"]
             and "whole cap" in why["batch"] and "no result" in why["missing"] and why["clean"] == "")
         checks["handoffs: when more than half of the handoffs of the evolution so far have failed it stops (the parent's own 3 failed of 13 per run do not)"] = "handoffs failed" in why["handoffs"]
         checks["the token cap of the evolution counts every run of e7, the baseline included; a batch that what is left cannot hold at its runs' caps is not started"] = "token cap" in why["tokens"]
+        e, b2, _ = evolution("caps", P0, [])
+        e.baseline()
+        first = {x[2]: x for x in b2[:2]}
+        notes["batch caps"] = {k: v[5] for k, v in first.items()}
+        checks["the cap holds strictly: before a batch what its runs are expected to use is set against what is left (first the settings' figure, later 1.15 x the largest run of the level so far); the tasks of a batch divide what is left between them, and that share is passed down as the cap of the batch"] = (
+            sum(v[5] for v in first.values()) <= 65_000_000 and abs(first["K6-C36"][5] / first["L3200"][5] - (3 * 400_000) / (2 * 1_500_000)) < 1e-3
+            and e.expect("K6-C36") == int(1.15 * 400_000) and e.expect("K8-C48") == 700_000)
         evo_p, _, _ = evolution("patience", P0, [good(60 + i) for i in range(6)])
         evo_p.baseline()
         res_p = evo_p.run()

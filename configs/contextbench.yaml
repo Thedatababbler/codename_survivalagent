@@ -40,3 +40,14 @@ handoff:
   sub_budget_share: 0.25          # of the tokens left under the run's cap: the most one sub-agent's tokens may be
   result_max_tokens: 1200         # a sub-agent's result as it enters the executor's context
   observe_max_tokens: 3000        # a command's output as it enters the sub-agent's context
+
+# What is reserved for the reply of one executor call under a cost limit, in tokens (the program's own count); user
+# decision 2026-12-05. Measured on runs, per task: needle_retention replies are 6 tokens (310 calls of c1-c3);
+# log_triage replies repeat the delivery (largest seen 1,098 on L3200, 2,122 on L6400; the largest delivery is 1,121
+# and 2,194 tokens); sudoku_sketchpad t100 1,703. The figure is the largest reply seen plus a margin. A reply longer
+# than this is booked in full, counted, and stops the batch (scripts/cb_run.py).
+output_grant:
+  default: 512
+  needle_retention: 512
+  log_triage: {default: 2816, L1600: 1024, L3200: 1536, L6400: 2816}
+  sudoku_sketchpad: 2304

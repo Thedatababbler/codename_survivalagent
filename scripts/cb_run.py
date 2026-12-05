@@ -113,6 +113,10 @@ def main() -> int:
         if r["exit_status"] in ("TokensExhausted", "RoundBudgetExhausted"):
             stop = f"run {r['run']} used its whole cap"
             break
+        over = (r.get("constraints") or {}).get("replies_over_reservation") or 0
+        if over and a.cost_limit:                       # 2026-12-05: the limit was not kept to the letter; nothing goes on from here
+            stop = f"run {r['run']}: {over} repl{'y' if over == 1 else 'ies'} longer than what was reserved under the cost limit"
+            break
     if not a.child:
         print(breach.report_section(scans))
     if stop:
@@ -155,6 +159,9 @@ def parallel(a, jobs) -> int:
             if mine:
                 used += mine[-1]["prompt_tokens"]
                 print(json.dumps(mine[-1]), flush=True)
+                over = (mine[-1].get("constraints") or {}).get("replies_over_reservation") or 0
+                if over and a.cost_limit:
+                    stop = stop or f"run {mine[-1]['run']}: {over} repl{'y' if over == 1 else 'ies'} longer than what was reserved under the cost limit"
             else:                                       # no figures: its whole cap counts as used
                 used += job["cap"]
                 stop = stop or f"{fam}:{lv} rep {rep} ended without a result (exit code {code}); see {job['log'].name}"

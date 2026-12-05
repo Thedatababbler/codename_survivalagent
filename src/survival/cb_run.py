@@ -78,7 +78,8 @@ class RunConfig:
     max_folds: int = 0                   # compactions of the run (0: the pool ``compressions``)
     allow_fold: bool = True              # False: no compaction at all, the program's own included
     allow_handoff: bool = True           # False in a run with ``handoff``: the unified interface without sub-agents
-    output_grant: int = 512              # what is reserved for the reply of an executor call (the program's own count)
+    output_grant: int = 0                # what is reserved for the reply of an executor call (the program's own count); 0: the
+                                         # task's figure in configs/contextbench.yaml (`output_grant`, measured per task)
 
     def constrained(self) -> bool:
         return bool(self.cost_limit or self.max_folds or not self.allow_fold or not self.allow_handoff)
@@ -298,6 +299,20 @@ def cost_record(book: Any, sub_client: Any, prices: Any) -> dict[str, Any]:
     return rec
 
 
+def output_grant_of(family: str, level: str) -> int:
+    """The reply length reserved for an executor call of this task (configs/contextbench.yaml, ``output_grant``: a
+    default, a figure per family, or per family and level). Measured on runs; not written into the code."""
+    import yaml
+
+    g = dict(yaml.safe_load(CB.CONFIG.read_text(encoding="utf-8")).get("output_grant") or {})
+    v = g.get(family, g.get("default"))
+    if isinstance(v, dict):
+        v = v.get(level, v.get("default", g.get("default")))
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        raise ValueError(f"configs/contextbench.yaml has no output_grant for {family} {level}")
+    return v
+
+
 def handoff_settings() -> dict[str, Any]:
     """The ``handoff`` block of configs/contextbench.yaml: the sub-agent's role, the models it may be given, its limits."""
     import yaml
@@ -399,7 +414,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                 if actual > held:                       # a reply longer than what was asked for: counted, never hidden
                     limited["overruns"] += 1
                     limited["overrun_units"] += actual - held
-                budget.settle(held, min(actual, held))
+                budget.settle(held, actual, over=True)       # the real cost (2026-12-05)
             return text, p, c
     summarizer = (make_summarizer(complete, instruction, role("summary"), run_dir / "summaries.jsonl", sstats, skept)
                   if (complete and arm != "none") else None)
@@ -449,7 +464,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     agent_box.append(agent)
     agent.costs, agent.model_name = book, models.get("executor", "")
     agent.cost_readout = bool(cfg.handoff if cfg.cost_readout is None else cfg.cost_readout) and prices is not None
-    agent.budget, agent.output_grant, agent.constrained = budget, int(cfg.output_grant), cfg.constrained()
+    grant = int(cfg.output_grant) or output_grant_of(family, level)
+    agent.budget, agent.output_grant, agent.constrained = budget, grant, cfg.constrained()
     agent.cost_now = (lambda: COST.shown(book.units() + (sub_units() if spawner else 0))) if prices is not None else None
     if policy is not None:
         policy.allow_fold, policy.constrained = bool(cfg.allow_fold), cfg.constrained()
@@ -525,7 +541,11 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                   "allow_handoff": bool(cfg.handoff and cfg.allow_handoff), "max_handoffs": policy.max_handoffs if policy is not None else 0,
                   "handoffs": policy.handoffs if policy is not None else 0,
                   "refused": [] if policy is None else [d for d in policy.diagnostics],
-                  "truncations": rec["truncations"], **limited, "executor_overruns": agent.overruns, "executor_overrun_units": agent.overrun_units},
+                  "truncations": rec["truncations"], **limited, "executor_overruns": agent.overruns, "executor_overrun_units": agent.overrun_units,
+                  # 2026-12-05: what was reserved for an executor reply; a sub-agent's reply is cut at what was reserved for it
+                  # (it cannot run over) -- the cuts are counted; every reply longer than reserved, whoever made it
+                  "output_grant": grant, "subagent_replies_cut": 0 if sub_client is None else sum(1 for x in sub_client.ledger.rows() if x.get("reply_cut")),
+                  "replies_over_reservation": agent.overruns + limited["overruns"]},
               "cost_trace": list(agent.cost_trace),
               # per compaction, in order (figures only; user decision 2026-12-02, e6): the two copying figures and the
               # share of the window the summaries took; how many summary calls ended at their length limit

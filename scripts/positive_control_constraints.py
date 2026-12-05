@@ -63,6 +63,8 @@ def main() -> int:
             body = [ln for ln in sent[sent.index(CARRIED):].split("\n")[1:] if ln.strip()]
             if mode[0] == "fake":
                 return "FINAL ANSWER: " + MADE_UP + "\n" + MADE_UP + " (second)"
+            if mode[0] == "long":                        # far longer than what a sub-agent's reply is granted
+                return "FINAL ANSWER: " + "\n".join(body * 40)
             if mode[0] == "nothing":
                 return "FINAL ANSWER: Nothing in this material has to be kept."
             short = [ln for ln in body if len(ln) < 400] or body
@@ -285,6 +287,31 @@ def main() -> int:
         dec = {n: POLICY.functions_of(load_skillset(ROOT / "configs" / n))["decide"] for n in ("cb_skills_handoff_only", "cb_skills_both")}
         checks["neither fixed decide reads the growth of the context any more; the one of the group with both asks for the handoff before the compaction"] = (
             all("growth" not in d_ for d_ in dec.values()) and dec["cb_skills_both"].index('return "handoff"') < dec["cb_skills_both"].index('return "compact"'))
+        # ---- 2026-12-05: a reply longer than what was reserved is booked in full; the reservation comes from the task's configuration
+        T = run("tight-ref", "cb_skills_pi0", handoff=True, cost_limit=round(1.2 * c0), output_grant=1)["cost_trace"]    # the same run, far from its limit
+        lim = round(T[1][1] - 1, 4)                      # the 2nd call's input and one token of reply fit; its real reply does not
+        tight = run("tight", "cb_skills_pi0", handoff=True, cost_limit=lim, output_grant=1)
+        kt2 = tight["constraints"]
+        notes["a reply longer than reserved"] = {"limit": lim, "cost": tight["cost"]["total"], "booked": kt2["budget_booked"], "over": kt2["replies_over_reservation"],
+                                                 "calls": tight["counts"]["calls"], "trace_tail": tight["cost_trace"][-2:], "free_trace": T[0:3], "ended": tight["exit_status"]}
+        checks["a reply longer than what was reserved for it: its real cost is booked on the budget (booked = the cost of the record), the run stands above its limit by that one excess only -- before that call it was within the limit -- and the next call is refused: the run stops there, with the long replies counted"] = (
+            tight["cost"]["total"] > lim and abs(tight["cost"]["total"] - T[1][1]) < 1e-6 and tight["cost_trace"][-2][1] <= lim
+            and abs(kt2["budget_booked"] - tight["cost"]["total"]) < 1e-6 and tight["exit_status"] == "CostExhausted" and tight["counts"]["calls"] == 2
+            and kt2["replies_over_reservation"] == kt2["executor_overruns"] == 2 and kt2["output_grant"] == 1 and graded(tight))
+        checks["what is reserved for an executor reply is the task's figure in configs/contextbench.yaml, not a number in the code; a run whose replies stay within it counts none longer than reserved and is never above its limit"] = (
+            k["output_grant"] == RUN.output_grant_of(FAMILY, LEVEL) == 512 and RUN.output_grant_of("log_triage", "L3200") == 1536
+            and RUN.output_grant_of("log_triage", "L6400") == 2816 and RUN.RunConfig(tokens=1).output_grant == 0
+            and k["replies_over_reservation"] == 0 and kq["replies_over_reservation"] == 0 and kq["subagent_replies_cut"] == 0)
+        mode[0] = "long"
+        wordy = run("wordy", "cb_skills_handoff_only", handoff=True, allow_fold=False, max_handoffs=3, cost_limit=round(1.5 * c0))
+        mode[0] = "real"
+        kw_ = wordy["constraints"]
+        subs = wordy["handoff"]["subagents"]
+        notes["a sub-agent with a very long reply"] = {"cut": kw_["subagent_replies_cut"], "handoffs": wordy["handoff"]["handoffs"], "cost": wordy["cost"]["total"],
+                                                       "limit": kw_["cost_limit"], "sub_output_tokens": [x.get("output_tokens") for x in subs]}
+        checks["a sub-agent cannot run over: its reply is cut at what was reserved for it (the cuts are counted in the record), and summaries and sub-agents are booked at their real cost on the same limit"] = (
+            kw_["subagent_replies_cut"] >= 1 and len({x.get("output_tokens") for x in subs}) == 1 and wordy["cost"]["total"] <= kw_["cost_limit"]
+            and half["constraints"]["overruns"] == 0 and abs(k["budget_booked"] - half["cost"]["total"]) < 1e-6)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k_, v in checks.items():

@@ -1,27 +1,31 @@
-"""Evolution e7: ContextBench under hard limits, two selection tasks (user decisions 2026-12-04, second;
-docs/survival_local_handoff.md section 14, docs/CONTEXTBENCH.md section 31.14).
+"""Evolution e7: ContextBench under hard limits (user decisions 2026-12-04 and 2026-12-05;
+docs/survival_local_handoff.md sections 14-16, docs/CONTEXTBENCH.md section 31.15).
 
 What evolves: the five policy functions of one combination, at most two per generation, each proposal tried on
 recorded calls before it is written (as in e6). The first parent is the fixed group ``both`` with the corrected
 handoff trigger (``configs/cb_skills_both``).
 
-Every run has three hard limits, set per task: on cost, on the number of compactions and on the number of handoffs.
-When the cost limit is used up no further operation is delivered and the run is graded on its context as it is.
+Every selection run has three hard limits, set per task: on cost, on the number of compactions and on the number of
+handoffs. When the cost limit is used up no further operation is delivered and the run is graded as it is.
 
-Two selection tasks, T1 and T2. A combination's score is the mean of its two task means. A generation:
+Two selection tasks, T1 and T2 (two levels of one family). A combination's score is the mean of its two task means.
 
 1. gate 1: the candidate runs every instance of both tasks once. Its score must be more than ``gate_margin`` above
    the parent's, and on neither task may its mean be more than ``task_drop`` below the parent's;
-2. gate 2: every instance once more, and the harder level of T1 on its seeds (recorded only). It is accepted -- and
-   is the next parent -- when its runs of both rounds together still meet the two conditions of gate 1.
+2. gate 2: every instance once more; its runs of both rounds together must still meet the two conditions;
+3. the spending check: one run of another task (T3) without a cost limit. Its score there must not be more than
+   ``spend_drop`` below the parent's, and its cost not above the parent's. Only then it is on the frontier (the next
+   parent); otherwise it is kept in the record, marked, and is no parent.
 
-Before any generation the parent runs every instance ``baseline_reps`` times; the evolution starts only when its
-mean on each task is within ``start_low`` .. ``start_high``.
+Before any generation the parent has ``baseline_reps`` runs of every selection instance (runs made before e7 under
+the same limits can be taken over: ``adopt``) and one run of T3; the evolution starts only when its mean on each
+selection task is within ``start_low`` .. ``start_high``.
 
 It stops: after ``patience`` generations in a row that leave the frontier as it was; on a void run; on any breach
-warning; when more than ``fallback_share`` of the function calls of a batch fell back to pi_0; when more than half
-of the handoffs of the evolution so far (at least ``handoff_min``) have failed; on a run the grader could not grade
-from snapshots; when a batch stopped for a reason of its own; when the token cap of the evolution is reached.
+warning; on a reply longer than what was reserved for it under a cost limit; when more than ``fallback_share`` of
+the function calls of a batch fell back to pi_0; when more than half of the handoffs of the evolution so far (at
+least ``handoff_min``) have failed; on a run the grader could not grade from snapshots; when a batch stopped for a
+reason of its own; when the token cap of the evolution is reached.
 
 Running the instances and asking the evolver are the caller's, as in e6: the positive control drives the whole loop
 without quota. Nothing here reads an instance, an answer or a seed's content.
@@ -50,27 +54,33 @@ TASKS = ("T1", "T2")
 SETTINGS: dict[str, Any] = {
     # per task: family, level, seeds, cost_limit, max_folds, max_handoffs, token_cap (of one run), none_mean (the mean
     # of the group without management under the same limits: for the share of the gap closed)
-    "tasks": {}, "hard": {},
-    "baseline_reps": 2, "gate_margin": 0.05, "task_drop": 0.05, "start_low": 0.2, "start_high": 0.85, "patience": 5,
+    "tasks": {},
+    "spend": {},                      # the task of the spending check: family, level, seeds (one), token_cap, expect_tokens; no limits
+    "baseline_reps": 2, "gate_margin": 0.05, "task_drop": 0.05, "spend_drop": 0.05, "start_low": 0.2, "start_high": 0.85, "patience": 5,
     "fallback_share": 0.20, "handoff_min": 4, "max_tokens": 65_000_000,
 }
 
 
 def check_settings(s: dict[str, Any]) -> None:
-    """e7 never touches the test level, a test seed or a probe seed; every task has its three limits."""
+    """e7 never touches the test level, a test seed or a probe seed; every selection task has its three limits."""
     if set(s["tasks"]) != set(TASKS):
         raise ValueError("e7 has exactly the two selection tasks T1 and T2")
-    specs = [*(s["tasks"][t] for t in TASKS), s["hard"]]
+    limited = [s["tasks"][t] for t in TASKS]
+    specs = [*limited, s["spend"]]
     levels = [x["level"] for x in specs]
     seeds = {int(v) for x in specs for v in x["seeds"]}
     if set(levels) & set(E6.FORBIDDEN_USE["levels"]) or any(v >= E6.FORBIDDEN_USE["seed_from"] for v in seeds):
         raise ValueError("e7 may not use K8-C60 or a seed from 2001 up (the test's; the probes' 3001-3002 among them)")
     if len(set(levels)) != len(levels):
         raise ValueError("the levels of e7's tasks must differ (runs are kept by level and seed)")
+    for x in limited:
+        if not (x.get("cost_limit", 0) > 0 and x.get("max_folds", 0) > 0 and x.get("max_handoffs", 0) > 0):
+            raise ValueError(f"{x['level']}: a selection task of e7 needs a cost limit, a fold limit and a handoff limit")
+    if s["spend"].get("cost_limit"):
+        raise ValueError("the spending check runs without a cost limit")
     for x in specs:
-        if not (x.get("cost_limit", 0) > 0 and x.get("max_folds", 0) > 0 and x.get("max_handoffs", 0) > 0 and x.get("token_cap", 0) > 0
-                and x.get("expect_tokens", 0) > 0):
-            raise ValueError(f"{x['level']}: a task of e7 needs a cost limit, a fold limit, a handoff limit, a token cap and the tokens a run is expected to use")
+        if not (x.get("token_cap", 0) > 0 and x.get("expect_tokens", 0) > 0):
+            raise ValueError(f"{x['level']}: a task of e7 needs a token cap and the tokens a run is expected to use")
 
 
 def curve(trace: list[list], total_ops: int, limit: float) -> list[float]:
@@ -90,19 +100,21 @@ def system_prompt(interface: str, s: dict[str, Any]) -> str:
     base = E6.system_prompt(interface, {"gate1_margin": 0, "seed_drop": 0, "check_floor": 0})
     head, rest = base.split("## How a new combination is judged", 1)
     tail = rest[rest.index("Rewrite one or two of the five functions"):]
-    more = ("Every run here has three hard limits (cost, compactions, handoffs; the figures are above). Per run the note also "
+    more = ("Every run of T1 and T2 has three hard limits (cost, compactions, handoffs; the figures are above); a run of T3 has none. Per run the note also "
             "gives: the operations delivered and those never delivered; the share of the cost limit used when each tenth of the "
             "operations had been delivered; the compactions and the handoffs used, with their limits; the failed handoffs; the "
             "sub-agents' share of the run's cost; the calls the cost limit refused.\n\n")
     judged = f"""## How a new combination is judged
 
-There are two selection tasks, T1 and T2, of different kinds. Each run has an instance I<n>; the parent has two runs
-of each instance. The score of a combination is the mean of its two task means (a task's mean is taken over its
-runs). First the new combination runs every instance of both tasks once: its score must be more than {s["gate_margin"]} above
-the parent's, and on neither task may its mean be more than {s["task_drop"]} below the parent's. Then it runs every instance
-once more, and two instances of a harder level of T1 (T1H; recorded, not used for the decision). It is accepted,
-and becomes the parent, when its runs of both rounds together still meet the same two conditions. A combination
-whose runs break their task's instructions more often than the parent's is discarded whatever it scores.
+There are two selection tasks, T1 and T2 (two sizes of one kind of task). Each run has an instance I<n>; the parent
+has two runs of each instance. The score of a combination is the mean of its two task means (a task's mean is taken
+over its runs). First the new combination runs every instance of both tasks once: its score must be more than {s["gate_margin"]}
+above the parent's, and on neither task may its mean be more than {s["task_drop"]} below the parent's. Then it runs every
+instance once more: its runs of both rounds together must still meet the same two conditions. A combination that
+does then runs one instance of a task of another kind, T3, once and without a cost limit (the parent has such a
+run): its score there must not be more than {s["spend_drop"]} below the parent's, and the cost of that run must not be above
+the cost of the parent's. Only then it becomes the parent. A combination whose runs break their task's
+instructions more often than the parent's is discarded whatever it scores.
 
 """
     return head + more + judged + tail
@@ -125,7 +137,8 @@ def figures(r: dict[str, Any]) -> dict[str, Any]:
         "handoffs": ho.get("handoffs", 0), "handoffs_failed": ho.get("handoffs_failed", 0),
         "subagent_cost_share": round(sub / total, 4) if total else 0.0,
         "calls_refused_by_cost_limit": int(k.get("summaries_refused") or 0) + sum(1 for x in refused if "cost limit" in str(x.get("why", ""))),
-        "requests_refused_by_a_count_limit": sum(1 for x in refused if "cost limit" not in str(x.get("why", "")))})
+        "requests_refused_by_a_count_limit": sum(1 for x in refused if "cost limit" not in str(x.get("why", ""))),
+        "replies_longer_than_reserved": int(k.get("replies_over_reservation") or 0)})
     f["delivered"], f["ops_total"] = r["ops_delivered"], r["ops_total"]
     return f
 
@@ -146,7 +159,7 @@ def build_note(runs: dict[str, list[dict[str, Any]]], labels: dict[str, str]) ->
                         f"{'yes' if n['cost_limit_used_up'] else 'no'} | {n['compactions']} / {n['compactions_limit']} | "
                         f"{n['handoffs']} ({n['handoffs_failed']}) / {n['handoffs_limit']} | {n['subagent_cost_share']:.3f} | {n['calls_refused_by_cost_limit']} | "
                         f"{n['rollbacks']} | {kept} | {n['fell_back_to_baseline']} | {'yes' if n['broke_task_instructions'] else 'no'} |")
-    return "\n".join(["T<n> is a task, T1H a harder level of T1, I<n> an instance, R<n> a run of it. Cost is in the unit of the price list.", "",
+    return "\n".join(["T<n> is a task (T3: the one run without a cost limit), I<n> an instance, R<n> a run of it. Cost is in the unit of the price list.", "",
                       *head, "", "### Every figure of every run", "```json", json.dumps(full, separators=(",", ":")), "```"])
 
 
@@ -158,9 +171,9 @@ class E7(E6.E6):
         self.trial = trial
         self.s = {**SETTINGS, **settings}
         check_settings(self.s)
-        self.spec = {**{t: self.s["tasks"][t] for t in TASKS}, "T1H": self.s["hard"]}
+        self.spec = {**{t: self.s["tasks"][t] for t in TASKS}, "T3": self.s["spend"]}
         self.prices, self.earlier = prices, []
-        of = lambda key: "; ".join(f"{t}: {self.spec[t][key]}" for t in ("T1", "T2", "T1H"))  # noqa: E731
+        of = lambda key: "; ".join([*(f"{t}: {self.spec[t][key]}" for t in TASKS), "T3: none"])  # noqa: E731
         lim = {**limits, "cost_limit": "by task -- " + of("cost_limit"), "max_folds": "by task -- " + of("max_folds"),
                "max_handoffs": "by task -- " + of("max_handoffs")}
         self.interface = DOC.text("stream", prices=prices.public(sorted({v for k, v in models.items() if k != "subagent_models"} | set((models.get("subagent_models") or {}).values()))),
@@ -185,6 +198,10 @@ class E7(E6.E6):
             self.state["combos"]["p0"] = {"parent": None, "generation": 0, "runs": {}, "changed": [], "status": "parent"}
             self.state["frontier"] = ["p0"]
             self.save()
+
+    def used_tokens(self) -> int:
+        """Prompt tokens of e7's own runs; runs taken over from before e7 were paid for there."""
+        return sum(r["prompt_tokens"] for c in self.state["combos"].values() for rs in c["runs"].values() for r in rs if not r.get("adopted"))
 
     # ------------------------------------------------------------------ figures of a combination
     def labels(self) -> dict[str, str]:
@@ -227,7 +244,9 @@ class E7(E6.E6):
         before any, the figure of the settings (``expect_tokens``: calls x mean context, from the calibrations)."""
         seen = [r["prompt_tokens"] for c in self.state["combos"].values() for k, rs in c["runs"].items() if k.split(":")[0] == level for r in rs]
         spec = next(x for x in self.spec.values() if x["level"] == level)
-        return int(1.15 * max(seen)) if seen else int(spec["expect_tokens"])
+        if spec.get("cost_limit"):                       # under a cost limit a run's size is bounded by the limit: the largest seen, with a margin
+            return int(1.15 * max(seen)) if seen else int(spec["expect_tokens"])
+        return max([int(spec["expect_tokens"]), *(int(1.15 * x) for x in seen)])     # without one a candidate can use more than its parent
 
     def batches(self, cid: str, tasks: list[str]) -> str:
         """One run per instance of each named task, the tasks side by side; why the evolution must stop ('' when it
@@ -256,13 +275,36 @@ class E7(E6.E6):
             self.state["handoffs"] += sum(f["note"]["handoffs"] for f in figs)
             self.state["handoffs_failed"] += sum(f["note"]["handoffs_failed"] for f in figs)
             self.save()
-            stop = stop or why or self.stop_reason(figs, expected=len(self.spec[t]["seeds"]))
+            over = next((f for f in figs if f["note"].get("replies_longer_than_reserved")), None)
+            stop = stop or why or (f"run {over['run']}: a reply longer than what was reserved under the cost limit" if over else "") \
+                or self.stop_reason(figs, expected=len(self.spec[t]["seeds"]))
         return stop
 
     # ------------------------------------------------------------------ the baseline
-    def baseline(self) -> dict[str, Any]:  # type: ignore[override]
-        """The parent on every instance of both tasks, ``baseline_reps`` times; the start condition."""
+    def baseline(self, adopt: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:  # type: ignore[override]
+        """The parent on every instance of both selection tasks, ``baseline_reps`` times, and once on the task of
+        the spending check; the start condition. ``adopt``: {level: [result.json dicts]} -- runs of the parent made
+        before e7 under the same limits, taken over once (at most one per instance; not counted in e7's tokens)."""
         s = self.s
+        runs = self.state["combos"]["p0"]["runs"]
+        if adopt and not self.state.get("adopted"):
+            taken = []
+            for t in TASKS:
+                x = self.spec[t]
+                for r in adopt.get(x["level"], []):
+                    k = r.get("constraints") or {}
+                    key = f"{r['level']}:{r['seed']}"
+                    if (r["family"], r["level"]) != (x["family"], x["level"]) or r["seed"] not in x["seeds"] or key in runs:
+                        continue
+                    if (k.get("cost_limit"), k.get("max_folds"), k.get("max_handoffs")) != (x["cost_limit"], x["max_folds"], x["max_handoffs"]):
+                        raise ValueError(f"run {r['run']} was not made under the limits of {t}: it cannot be taken over")
+                    f = figures(r)
+                    if f["void"] or f["warning"] or f["critical"] or not f["usable"] or f["note"]["replies_longer_than_reserved"]:
+                        raise ValueError(f"run {r['run']} is not a clean run: it cannot be taken over")
+                    runs[key] = [{**f, "adopted": True}]
+                    taken.append(r["run"])
+            self.state["adopted"] = taken
+            self.save()
         why = ""
         for _ in range(s["baseline_reps"]):
             todo = [t for t in TASKS if any(len(self.runs("p0", self.spec[t]["level"]).get(seed, [])) < s["baseline_reps"] for seed in self.spec[t]["seeds"])]
@@ -277,15 +319,27 @@ class E7(E6.E6):
             if out_of:
                 why = (f"the parent's mean on {', '.join(out_of)} is outside {s['start_low']} .. {s['start_high']} "
                        f"({', '.join(f'{t} {means[t]:.3f}' for t in TASKS if means[t] is not None)}): the evolution does not start")
-        self.state["baseline"] = {"task_means": means, "scores": {t: self.scores("p0", t) for t in TASKS}, "gap_closed": self.gap_closed("p0")}
+        if not why and not self.runs("p0", self.spec["T3"]["level"]):
+            why = self.batches("p0", ["T3"])                 # the parent's run of the spending check: what later ones are set against
+        self.state["baseline"] = {"task_means": means, "scores": {t: self.scores("p0", t) for t in TASKS}, "gap_closed": self.gap_closed("p0"),
+                                  "spending_check": self.spend("p0"), "adopted_runs": self.state.get("adopted") or []}
         self.state["stopped"] = why
         self.save()
         return {**self.state["baseline"], "stopped": why}
 
+    def spend(self, cid: str) -> dict[str, Any] | None:
+        """The figures of a combination's run of the spending check (the mean when it has more than one)."""
+        rs = [r for v in self.runs(cid, self.spec["T3"]["level"]).values() for r in v]
+        if not rs:
+            return None
+        return {"score": round(sum(r["reward"] for r in rs) / len(rs), 4), "cost": round(sum(r["cost"] or 0 for r in rs) / len(rs), 2),
+                "prompt_tokens": int(sum(r["prompt_tokens"] for r in rs) / len(rs)), "compactions": sum(r["note"]["compactions"] for r in rs),
+                "handoffs": sum(r["note"]["handoffs"] for r in rs), "ended": rs[0]["note"]["ended"]}
+
     # ------------------------------------------------------------------ one generation
     def shown_history(self) -> list[dict[str, Any]]:
         """Earlier proposals as the evolver reads them (instances by their labels only)."""
-        return [{k: h[k] for k in ("generation", "parent", "changed", "prediction", "analysis", "gate1", "gate2", "outcome") if k in h}
+        return [{k: h[k] for k in ("generation", "parent", "changed", "prediction", "analysis", "gate1", "gate2", "spending_check", "outcome") if k in h}
                 for h in self.state["history"]]
 
     def generation(self) -> dict[str, Any]:
@@ -362,19 +416,26 @@ class E7(E6.E6):
         # ---- gate 2
         combo["status"] = "gate 2"
         stop = self.batches(cid, list(TASKS))
-        if not stop:
-            stop = self.batches(cid, ["T1H"])
         j = self.judged(cid, parent)
-        violations = lambda c: sum(1 for rs in self.state["combos"][c]["runs"].values() for r in rs if r["compliance"].get("violation"))  # noqa: E731
-        n_runs = lambda c: max(1, sum(len(rs) for rs in self.state["combos"][c]["runs"].values()))  # noqa: E731
-        worse = violations(cid) / n_runs(cid) > violations(parent) / n_runs(parent)
-        rec["gate2"] = {"scores": {t: self.scores(cid, t) for t in TASKS}, **j, "hard_level_scores": self.scores(cid, "T1H"),
-                        "breaks_task_instructions_more_often": worse,
+        sel = lambda c: [r for t in TASKS for rs in self.runs(c, self.spec[t]["level"]).values() for r in rs]  # noqa: E731
+        rate = lambda c: sum(1 for r in sel(c) if r["compliance"].get("violation")) / max(1, len(sel(c)))  # noqa: E731
+        worse = rate(cid) > rate(parent)
+        rec["gate2"] = {"scores": {t: self.scores(cid, t) for t in TASKS}, **j, "breaks_task_instructions_more_often": worse,
                         "accepted": bool(not stop and have() == 2 * n_each and j["met"] and not worse)}
         rec["gate2"].pop("met")
         rec["totals"] = self.totals(cid)
         if stop or not rec["gate2"]["accepted"]:
             combo["status"] = rec["outcome"] = "stopped in gate 2" if stop else "not accepted in gate 2"
+            return stop
+        # ---- the spending check, then the frontier
+        combo["status"] = "spending check"
+        stop = self.batches(cid, ["T3"])
+        mine, base = self.spend(cid), self.spend(parent)
+        ok = bool(not stop and mine and base and mine["score"] >= base["score"] - self.s["spend_drop"] - 1e-12 and mine["cost"] <= base["cost"])
+        rec["spending_check"] = {"candidate": mine, "parent": base, "score_may_drop_by": self.s["spend_drop"], "passed": ok}
+        rec["totals"] = self.totals(cid)
+        if stop or not ok:
+            combo["status"] = rec["outcome"] = "stopped in the spending check" if stop else "accepted in gate 2; did not pass the spending check: recorded, not a parent"
             return stop
         combo["status"] = rec["outcome"] = "accepted: on the frontier"
         self.state["frontier"].append(cid)
@@ -383,7 +444,7 @@ class E7(E6.E6):
     def run(self, max_generations: int = 30) -> dict[str, Any]:
         while not self.state["stopped"] and self.state["generation"] < max_generations:
             rec = self.generation()
-            self.log("GENERATION " + json.dumps({k: rec.get(k) for k in ("generation", "parent", "changed", "outcome", "gate1", "gate2", "gap_closed", "totals",
+            self.log("GENERATION " + json.dumps({k: rec.get(k) for k in ("generation", "parent", "changed", "outcome", "gate1", "gate2", "spending_check", "gap_closed", "totals",
                                                                            "tokens_used_so_far")}))
         return {"stopped": self.state["stopped"], "frontier": self.state["frontier"], "generations": self.state["generation"],
                 "used_tokens": self.used_tokens(), "evolver": self.state["evolver"]}

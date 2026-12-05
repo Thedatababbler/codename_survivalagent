@@ -244,8 +244,11 @@ def main() -> int:
             if stop:
                 break
             rs = [result_of(out, b["round"], ln) for ln in CAL.lines_of(out, b["round"])]
-            answered = sum(int((r.get("rewards") or {}).get("n_answered") or 0) for r in rs)
-            step = {"share": share, "cost_limit": b["cost_limit"], "answered": answered, "scores": [round(float(r["reward"]), 4) for r in rs],
+            # 2026-12-05: whether a question was reached is read from the operations delivered -- the questions are the last
+            # ones of the stream. (The grader's n_answered was 1 in runs that had not been sent a single question.)
+            reached = [max(0, r["ops_delivered"] - (r["ops_total"] - int((r.get("rewards") or {}).get("total") or 0))) for r in rs]
+            answered = sum(reached)
+            step = {"share": share, "cost_limit": b["cost_limit"], "questions_delivered": reached, "scores": [round(float(r["reward"]), 4) for r in rs],
                     "ops": [f"{r['ops_delivered']}/{r['ops_total']}" for r in rs]}
             st["steps"] = [x for x in st["steps"] if x["share"] != share] + [step]
             print(json.dumps({"parent": step}), flush=True)

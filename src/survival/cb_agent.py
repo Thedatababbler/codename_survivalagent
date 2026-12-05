@@ -321,7 +321,9 @@ class StreamAgent(ManagedAgent):
 
     def _settle(self, n_out: int) -> None:
         """The reservation of the call that was just made becomes what it really cost. A reply longer than what was
-        reserved for is counted (``overruns``) and never hidden: the budget takes what was reserved, the book all."""
+        reserved for is counted (``overruns``) and booked in full (2026-12-05; until then the budget took only what was
+        reserved, and a task with long replies ran past its limit): the run can then stand above its limit by that one
+        excess, and its next call is refused."""
         if self._held is None or self.budget is None:
             return
         held, in_units = self._held
@@ -329,7 +331,7 @@ class StreamAgent(ManagedAgent):
         if actual > held:
             self.overruns += 1
             self.overrun_units += actual - held
-        self.budget.settle(held, min(actual, held))
+        self.budget.settle(held, actual, over=True)       # 2026-12-05: the real cost, also when the reply was longer than reserved
         self._held = None
 
     def can_fold(self) -> bool:

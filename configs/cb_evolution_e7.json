@@ -1,0 +1,71 @@
+{
+ "_comment": "Evolution e7 (user decisions 2026-12-04, second, and 2026-12-05, second; docs/survival_local_handoff.md sections 14-16; docs/CONTEXTBENCH.md section 31.15). Five functions open, at most two rewritten per generation, tried on recorded calls before they are written. The parent is the fixed group `both` with the corrected handoff trigger (configs/cb_skills_both). Selection: needle_retention K6-C36 and K8-C48, seeds 1001-1003, under hard limits -- cost 0.5 x C (C = e6 g01's median cost without a limit: 154,999 and 268,793), folds half of F rounded up, handoffs half of the operations. `adopt`: the parent's runs under exactly these limits made on 2026-12-05 (configs/cb_calibration_c3.json, one per seed); e7 adds one more per seed. `none_mean`: the group without management, measured under 0.7 x C only (configs/cb_calibration_c1.json) -- the share of the gap closed is set against it. `spend`: the spending check of a version that passed gate 2, log_triage L3200 seed 1001 once without a cost limit; `expect_tokens` there is e6 g01's run of that instance (3,292,107) with a margin. `expect_tokens` of the selection tasks: the largest of the parent's runs under these limits (416,626; 705,132), as calls x mean context. `max_tokens`: prompt tokens of e7's own runs, the baseline's among them. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002.",
+ "settings": {
+  "tasks": {
+   "T1": {
+    "family": "needle_retention",
+    "level": "K6-C36",
+    "seeds": [
+     1001,
+     1002,
+     1003
+    ],
+    "cost_limit": 77500,
+    "max_folds": 5,
+    "max_handoffs": 18,
+    "expect_tokens": 440000,
+    "none_mean": 0.194
+   },
+   "T2": {
+    "family": "needle_retention",
+    "level": "K8-C48",
+    "seeds": [
+     1001,
+     1002,
+     1003
+    ],
+    "cost_limit": 134396,
+    "max_folds": 10,
+    "max_handoffs": 24,
+    "expect_tokens": 740000,
+    "none_mean": 0.146
+   }
+  },
+  "spend": {
+   "family": "log_triage",
+   "level": "L3200",
+   "seeds": [
+    1001
+   ],
+   "token_cap": 4500000,
+   "expect_tokens": 3600000
+  },
+  "baseline_reps": 2,
+  "gate_margin": 0.05,
+  "task_drop": 0.05,
+  "spend_drop": 0.05,
+  "start_low": 0.2,
+  "start_high": 0.85,
+  "patience": 5,
+  "fallback_share": 0.2,
+  "handoff_min": 4,
+  "max_tokens": 65000000
+ },
+ "adopt": {
+  "K6-C36": "c3-both-K6-C36-50",
+  "K8-C48": "c3-both-K8-C48-50"
+ },
+ "parallel": 4,
+ "models": {
+  "executor": "gpt-5.6-luna",
+  "summary": "gpt-5.6-luna"
+ },
+ "evolver": {
+  "backend": "proxy",
+  "model": "gpt-6.2-sol",
+  "tokenizer": "tiktoken:o200k_base",
+  "sampling": {},
+  "max_output_tokens": 16000
+ },
+ "evolver_fallback_model": "gpt-5.6-luna"
+}

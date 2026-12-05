@@ -81,10 +81,10 @@ def main() -> int:
     CB.ensure()
     prices = COST.load()
     s = {**E7.SETTINGS, **cfg["settings"]}
-    specs = {**s["tasks"], "T1H": s["hard"]}
+    specs = {**s["tasks"], "T3": s["spend"]}
     hs0 = RUN.handoff_settings()
     cheapest = min([prices.of(cfg["models"]["executor"])[0], *(prices.of(v["model"])[0] for v in (hs0.get("subagent_models") or {}).values())]) / COST.SCALE
-    for x in specs.values():                                # a run under a cost limit cannot use more prompt tokens than the limit buys at the cheapest input price
+    for x in s["tasks"].values():                           # a run under a cost limit cannot use more prompt tokens than the limit buys at the cheapest input price
         x["token_cap"] = int(x["cost_limit"] / cheapest) + 1
     E7.check_settings(s)
     by_level = {x["level"]: x for x in specs.values()}
@@ -112,7 +112,9 @@ def main() -> int:
         since = len(f.read_text().splitlines()) if f.is_file() else 0
         cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", "evolved", "--handoff", "--skills", str(sdir),
                "--skills-id", cid, "--tokens", str(cap), "--parallel", str(max(2, int(cfg["parallel"]))), "--min-cap", str(min(cap, batch_cap // len(seeds))),
-               "--batch-tokens", str(batch_cap), "--cost-limit", str(x["cost_limit"]), "--max-folds", str(x["max_folds"]), "--max-handoffs", str(x["max_handoffs"])]
+               "--batch-tokens", str(batch_cap)]
+        if x.get("cost_limit"):                             # the spending check has no limit of its own
+            cmd += ["--cost-limit", str(x["cost_limit"]), "--max-folds", str(x["max_folds"]), "--max-handoffs", str(x["max_handoffs"])]
         for seed in seeds:
             cmd += ["--run", f"{family}:{level}:{seed}"]
         p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
@@ -127,12 +129,14 @@ def main() -> int:
 
     def trial(parent: str, sources: dict[str, str], changed: list[str]) -> list[str]:
         """Before a proposal is written: its functions on recorded calls of the parent's runs (no model, nothing spent)."""
-        dirs = sorted(d for rd in RUN.OUT.glob(f"{out.name}-{parent}-*") for d in rd.glob("r*") if (d / POLICY.SAMPLES).is_file())
+        rds = [*RUN.OUT.glob(f"{out.name}-{parent}-*"), *((RUN.OUT / r) for r in (cfg.get("adopt") or {}).values() if parent == "p0")]
+        dirs = sorted(d for rd in rds for d in rd.glob("r*") if (d / POLICY.SAMPLES).is_file())
         return TRIAL.run(sources, changed, TRIAL.load(dirs))
 
     evo = E7.E7(out, trial=trial, run_batch=run_batch, complete=complete, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s)
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": models, "evolver": cfg["evolver"]["model"]}), flush=True)
-    base = evo.baseline()
+    adopt = {lv: round_results(rid, 0) for lv, rid in (cfg.get("adopt") or {}).items()}     # the parent's runs under the same limits, made before e7
+    base = evo.baseline(adopt)
     print("BASELINE " + json.dumps(base), flush=True)
     res = {"stopped": base["stopped"]}
     if not base["stopped"] and not a.baseline_only:

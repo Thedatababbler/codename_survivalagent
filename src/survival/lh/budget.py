@@ -4,7 +4,9 @@ A budget is a limit and what was booked against it; budgets nest (sub-agent -> q
 booking counts on every level above. Before a model call the caller *reserves* the input plus the largest output it
 will accept; the reservation is refused when any level cannot hold it, and then the call is not made. After the call
 the reservation is *settled* to what was really used, which can never be more than what was reserved. So no level is
-ever above its limit, whatever happens in between.
+ever above its limit, whatever happens in between. The one exception is a call whose reply the caller cannot cap
+(``settle(..., over=True)``, 2026-12-05): its real cost is booked in full, the level may stand above its limit by
+that one excess, and nothing more can be reserved on it.
 
 The top level of a batch is a file (``BatchBudget``): several processes book against it under a file lock, so the
 cap of a batch is kept by the program and not by handing out shares by hand.
@@ -58,12 +60,15 @@ class Budget:
             done.append(b)
         return True
 
-    def settle(self, reserved: int, actual: int) -> None:
+    def settle(self, reserved: int, actual: int, over: bool = False) -> None:
+        """``over`` (2026-12-05): the caller could not hold the reply to what it reserved (a model call whose reply
+        length is not capped). The real figure is booked all the same, so a level can then stand above its limit by
+        that one excess -- and refuses every reservation from there on. Without ``over`` such a booking is a bug."""
         reserved, actual = int(reserved), int(actual)
-        if actual > reserved or actual < 0:
+        if actual < 0 or (actual > reserved and not over):
             raise BudgetError(f"{self.name}: {actual} tokens booked against a reservation of {reserved}")
         for b in self.chain():
-            b._settle(reserved, actual)
+            b._settle(reserved, actual, over)
 
     def restore(self, used: int) -> None:
         """Set this level's own figure when a run is taken up again (from the ledger; the levels above have their own)."""
@@ -78,10 +83,10 @@ class Budget:
     def _release(self, n: int) -> None:
         self.reserved -= n
 
-    def _settle(self, reserved: int, actual: int) -> None:
+    def _settle(self, reserved: int, actual: int, over: bool = False) -> None:
         self.reserved -= reserved
         self.used += actual
-        if self.limit is not None and self.used > self.limit:
+        if self.limit is not None and self.used > self.limit and not (over and actual > reserved):
             raise BudgetError(f"{self.name}: {self.used} of {self.limit} tokens")
 
     def record(self) -> dict[str, Any]:
@@ -156,7 +161,7 @@ class BatchBudget(Budget):
         with self._locked() as st:
             st["reserved"][self.holder] = max(0, int(st["reserved"].get(self.holder, 0)) - n)
 
-    def _settle(self, reserved: int, actual: int) -> None:
+    def _settle(self, reserved: int, actual: int, over: bool = False) -> None:   # the cap of a batch is never run over
         with self._locked() as st:
             st["reserved"][self.holder] = max(0, int(st["reserved"].get(self.holder, 0)) - reserved)
             st["used"] = int(st["used"]) + actual

@@ -38,16 +38,33 @@ sys.path.insert(0, str(ROOT / "scripts"))
 CONFIG = ROOT / "configs" / "cb_test_e6.json"
 
 
-def commit_guard(out: Path) -> str:
+RUN_CODE = ("src", "scripts/cb_run.py", "configs/cb_handoff_rule", "configs/prices.yaml", "configs/contextbench.yaml", "configs/sandbox.yaml", "configs/roles_cb")
+NOT_RUN_CODE = ("src/survival/cb_e6.py", "src/survival/cb_e7.py")      # the loops of the evolutions: no part of a single run
+
+
+def commit_guard(out: Path, move: bool = False) -> str:
+    """The commit this directory is at; its tracked files unchanged; the same commit as at the start. ``move``
+    (2026-12-05): an experiment stopped by its cap is taken up at a later commit -- allowed only when nothing a run
+    executes differs between the two commits (the code under src/, cb_run.py, the price list, the fixed rule, any
+    skill set); the earlier commit stays in the record."""
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     if dirty:
         raise SystemExit("this working directory has changed tracked files: the test runs from a fixed commit")
     f = out / "commit.json"
-    if f.is_file() and json.loads(f.read_text())["commit"] != head:
-        raise SystemExit(f"the test was started at {json.loads(f.read_text())['commit'][:12]}; this directory is at {head[:12]}")
+    rec = json.loads(f.read_text()) if f.is_file() else {}
+    earlier = list(rec.get("earlier") or [])
+    if rec and rec["commit"] != head:
+        if not move:
+            raise SystemExit(f"the test was started at {rec['commit'][:12]}; this directory is at {head[:12]}")
+        skills = [str(p.relative_to(ROOT)) for p in (ROOT / "configs").glob("cb_skills_*")]
+        diff = subprocess.run(["git", "diff", "--name-only", rec["commit"], head, "--", *RUN_CODE, *skills], cwd=ROOT, capture_output=True, text=True)
+        changed = [x for x in diff.stdout.split() if x not in NOT_RUN_CODE]
+        if diff.returncode != 0 or changed:
+            raise SystemExit(f"between {rec['commit'][:12]} and {head[:12]} the code of a run differs ({', '.join(changed) or diff.stderr.strip()}): not taken up here")
+        earlier.append(rec["commit"])
     out.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"commit": head, "directory": str(ROOT)}))
+    f.write_text(json.dumps({"commit": head, "directory": str(ROOT), **({"earlier": earlier} if earlier else {})}))
     return head
 
 

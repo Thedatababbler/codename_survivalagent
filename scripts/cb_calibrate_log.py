@@ -125,6 +125,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--config", default=str(CONFIG))
+    ap.add_argument("--move-commit", action="store_true", help="take a stopped calibration up at a later commit (refused when the code of a run differs)")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     check(cfg)
@@ -134,7 +135,7 @@ def main() -> int:
         print(json.dumps(report(out, cfg, groups), indent=1))
         return 0
     import cb_test_e6 as TEST
-    head = TEST.commit_guard(out)
+    head = TEST.commit_guard(out, move=a.move_commit)
 
     from adamas_unit.model import load_env
     from orchestra.sandbox import breach

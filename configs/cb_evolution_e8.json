@@ -1,0 +1,79 @@
+{
+ "_comment": "Evolution e8 (user decision 2026-12-06; docs/survival_local_handoff.md section 17; docs/CONTEXTBENCH.md section 31.17). The question: without a rule written by hand, does the evolution find a combination of folding and handing off. The parent is pi_0 on the unified interface (configs/cb_skills_pi0: empty `handoff` and `observe`, a `decide` that never asks for a handoff); handing off is allowed. Tasks, limits, gates and the spending check are e7's (cost 0.5 x C: 77,500 and 134,396; folds 5 and 10; handoffs 18 and 24). The baseline is measured anew, two runs per instance, nothing taken over, no start range. The parent's run of the spending check is made when a candidate first reaches that check. Failed handoffs are recorded and stop nothing. `evolver_may_not_read`: every request to the evolver is checked against these before it is sent (src/survival/cb_e8.py); `pi0_files`: lines that are pi_0's own. No result of a fixed group stands in this file: the reference lines are for the reports only. `expect_tokens`: the largest runs of e7 under the same limits (425,527; 705,341) with a margin. `max_tokens`: prompt tokens of e8's own runs. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002.",
+ "settings": {
+  "tasks": {
+   "T1": {
+    "family": "needle_retention",
+    "level": "K6-C36",
+    "seeds": [
+     1001,
+     1002,
+     1003
+    ],
+    "cost_limit": 77500,
+    "max_folds": 5,
+    "max_handoffs": 18,
+    "expect_tokens": 440000
+   },
+   "T2": {
+    "family": "needle_retention",
+    "level": "K8-C48",
+    "seeds": [
+     1001,
+     1002,
+     1003
+    ],
+    "cost_limit": 134396,
+    "max_folds": 10,
+    "max_handoffs": 24,
+    "expect_tokens": 740000
+   }
+  },
+  "spend": {
+   "family": "log_triage",
+   "level": "L3200",
+   "seeds": [
+    1001
+   ],
+   "token_cap": 4500000,
+   "expect_tokens": 3600000
+  },
+  "baseline_reps": 2,
+  "gate_margin": 0.05,
+  "task_drop": 0.05,
+  "spend_drop": 0.05,
+  "start_low": 0.0,
+  "start_high": 1.0,
+  "patience": 5,
+  "fallback_share": 0.2,
+  "handoff_min": 4,
+  "max_tokens": 30000000,
+  "spend_baseline": false
+ },
+ "parallel": 4,
+ "models": {
+  "executor": "gpt-5.6-luna",
+  "summary": "gpt-5.6-luna"
+ },
+ "evolver": {
+  "backend": "proxy",
+  "model": "gpt-6.2-sol",
+  "tokenizer": "tiktoken:o200k_base",
+  "sampling": {},
+  "max_output_tokens": 16000
+ },
+ "evolver_fallback_model": "gpt-5.6-luna",
+ "evolver_may_not_read": [
+  "configs/cb_handoff_rule",
+  "configs/cb_skills_both",
+  "configs/cb_skills_handoff_only",
+  "configs/cb_skills_e6_g01",
+  "configs/cb_skills_g03",
+  "outputs/cb_evo/e7/combos",
+  "outputs/cb_evo/e7/generations/*/evolver_reply_*.txt"
+ ],
+ "pi0_files": [
+  "configs/cb_skills_pi0",
+  "configs/cb_policy_pi0"
+ ]
+}

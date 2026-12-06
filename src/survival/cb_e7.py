@@ -319,7 +319,7 @@ class E7(E6.E6):
             if out_of:
                 why = (f"the parent's mean on {', '.join(out_of)} is outside {s['start_low']} .. {s['start_high']} "
                        f"({', '.join(f'{t} {means[t]:.3f}' for t in TASKS if means[t] is not None)}): the evolution does not start")
-        if not why and not self.runs("p0", self.spec["T3"]["level"]):
+        if not why and self.s.get("spend_baseline", True) and not self.runs("p0", self.spec["T3"]["level"]):
             why = self.batches("p0", ["T3"])                 # the parent's run of the spending check: what later ones are set against
         self.state["baseline"] = {"task_means": means, "scores": {t: self.scores("p0", t) for t in TASKS}, "gap_closed": self.gap_closed("p0"),
                                   "spending_check": self.spend("p0"), "adopted_runs": self.state.get("adopted") or []}
@@ -429,7 +429,8 @@ class E7(E6.E6):
             return stop
         # ---- the spending check, then the frontier
         combo["status"] = "spending check"
-        stop = self.batches(cid, ["T3"])
+        stop = "" if self.spend(parent) else self.batches(parent, ["T3"])       # a parent without its run of the check (e8) makes it first
+        stop = stop or self.batches(cid, ["T3"])
         mine, base = self.spend(cid), self.spend(parent)
         ok = bool(not stop and mine and base and mine["score"] >= base["score"] - self.s["spend_drop"] - 1e-12 and mine["cost"] <= base["cost"])
         rec["spending_check"] = {"candidate": mine, "parent": base, "score_may_drop_by": self.s["spend_drop"], "passed": ok}

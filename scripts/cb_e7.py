@@ -66,27 +66,29 @@ def round_results(round_id: str, since: int) -> list[dict]:
     return out
 
 
-def main() -> int:
+def main(config: Path = CONFIG, parent: Path = PARENT, mod=E7, extra=None) -> int:
+    """``mod``: the module of the loop (its SETTINGS, check_settings and the class named like it); ``extra(cfg, out)``:
+    further arguments of that class."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--baseline-only", action="store_true")
     ap.add_argument("--max-generations", type=int, default=30)
     a = ap.parse_args()
     out = Path(a.out).resolve()
-    cfg = json.loads(CONFIG.read_text())
+    cfg = json.loads(Path(config).read_text())
     head = commit_guard(out)
     load_env()
     os.environ["UNIT_MODEL"] = cfg["models"]["executor"]
-    require_sandbox("ContextBench evolution e7")
+    require_sandbox("ContextBench evolution " + out.name)
     CB.ensure()
     prices = COST.load()
-    s = {**E7.SETTINGS, **cfg["settings"]}
+    s = {**mod.SETTINGS, **cfg["settings"]}
     specs = {**s["tasks"], "T3": s["spend"]}
     hs0 = RUN.handoff_settings()
     cheapest = min([prices.of(cfg["models"]["executor"])[0], *(prices.of(v["model"])[0] for v in (hs0.get("subagent_models") or {}).values())]) / COST.SCALE
     for x in s["tasks"].values():                           # a run under a cost limit cannot use more prompt tokens than the limit buys at the cheapest input price
         x["token_cap"] = int(x["cost_limit"] / cheapest) + 1
-    E7.check_settings(s)
+    mod.check_settings(s)
     by_level = {x["level"]: x for x in specs.values()}
     for x in specs.values():
         for seed in x["seeds"]:
@@ -133,7 +135,8 @@ def main() -> int:
         dirs = sorted(d for rd in rds for d in rd.glob("r*") if (d / POLICY.SAMPLES).is_file())
         return TRIAL.run(sources, changed, TRIAL.load(dirs))
 
-    evo = E7.E7(out, trial=trial, run_batch=run_batch, complete=complete, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s)
+    evo = getattr(mod, mod.__name__.split("_")[-1].upper())(out, trial=trial, run_batch=run_batch, complete=complete, parent_skills=Path(parent), prices=prices,
+                                                            models=models, limits=limits, settings=s, **(extra(cfg, out) if extra else {}))
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": models, "evolver": cfg["evolver"]["model"]}), flush=True)
     adopt = {lv: round_results(rid, 0) for lv, rid in (cfg.get("adopt") or {}).items()}     # the parent's runs under the same limits, made before e7
     base = evo.baseline(adopt)

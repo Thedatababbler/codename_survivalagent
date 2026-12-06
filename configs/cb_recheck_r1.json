@@ -1,0 +1,8 @@
+{
+ "_comment": "Recheck of e7's g03 against e7's parent (user decision 2026-12-06; docs/survival_local_handoff.md section 17). The same two tasks, limits and seeds as e7 (configs/cb_evolution_e7.json); further runs until each arm has `target` runs of every instance, counting those e7 made (`state`); the arms take turns, the one with fewer runs first. `max_tokens`: prompt tokens of the recheck's own runs; a batch the rest cannot hold is not started. Not to be used: K8-C60, seeds from 2001 up, seeds 3001-3002.",
+ "settings_of": "configs/cb_evolution_e7.json",
+ "state": "outputs/cb_evo/e7/state.json",
+ "arms": {"g03": "outputs/cb_evo/e7/combos/g03", "p0": "outputs/cb_evo/e7/combos/p0"},
+ "target": 4,
+ "max_tokens": 12000000
+}

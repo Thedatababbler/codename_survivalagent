@@ -83,6 +83,7 @@ def main() -> int:
     ap.add_argument("--config", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", action="store_true", help="only the comparison of the runs there are")
+    ap.add_argument("--move-commit", action="store_true", help="take a stopped recheck up at a later commit: only when no code of a run differs")
     a = ap.parse_args()
     from survival import cb_e6 as E6
     from survival import cb_e7 as E7
@@ -104,13 +105,14 @@ def main() -> int:
         return 0
 
     import cb_e7 as DRIVER
+    import cb_test_e6 as TEST
     from adamas_unit.model import load_env
     from orchestra.sandbox import breach
     from orchestra.sandbox.guard import require_sandbox
     from survival import cb as CB
     from survival import cb_run as RUN
     from survival import cost as COST
-    head = DRIVER.commit_guard(out)
+    head = TEST.commit_guard(out, a.move_commit)
     load_env()
     os.environ["UNIT_MODEL"] = base["models"]["executor"]
     require_sandbox("ContextBench recheck " + out.name)
@@ -118,21 +120,24 @@ def main() -> int:
     prices = COST.load()
     hs = RUN.handoff_settings()
     cheapest = min([prices.of(base["models"]["executor"])[0], *(prices.of(v["model"])[0] for v in (hs.get("subagent_models") or {}).values())]) / COST.SCALE
-    used = lambda: sum(r["prompt_tokens"] for rs in state["runs"].values() for v in rs.values() for r in v)  # noqa: E731
-    count = lambda arm, x: min(len(merged()[arm].get(f"{x['level']}:{s}", [])) for s in x["seeds"])  # noqa: E731
+    # ``lost``: [{"run", "prompt_tokens", "why"}] -- what a run that ended without a result had used; written by hand from its ledger, counted under the cap
+    used = lambda: sum(r["prompt_tokens"] for rs in state["runs"].values() for v in rs.values() for r in v) + sum(x["prompt_tokens"] for x in state.get("lost") or [])  # noqa: E731
+    have = lambda arm, x, s: len(merged()[arm].get(f"{x['level']}:{s}", []))  # noqa: E731
+    low = lambda arm: min(have(arm, x, s) for x in tasks.values() for s in x["seeds"])  # noqa: E731
+    total = lambda arm: sum(have(arm, x, s) for x in tasks.values() for s in x["seeds"])  # noqa: E731
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "arms": cfg["arms"], "target": cfg["target"]}), flush=True)
     rounds: list[str] = []
     stop = ""
 
-    def one(arm: str, x: dict, batch_cap: int) -> tuple[list[dict], str]:
+    def one(arm: str, x: dict, seeds: list[int], batch_cap: int) -> tuple[list[dict], str]:
         rid = f"{out.name}-{arm}-{x['level']}"
         cap = int(x["cost_limit"] / cheapest) + 1
         f = RUN.OUT / rid / "runs.jsonl"
         since = len(f.read_text().splitlines()) if f.is_file() else 0
         cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", "evolved", "--handoff", "--skills", str(ROOT / cfg["arms"][arm]),
-               "--skills-id", arm, "--tokens", str(cap), "--parallel", str(max(2, int(base["parallel"]))), "--min-cap", str(min(cap, batch_cap // len(x["seeds"]))),
+               "--skills-id", arm, "--tokens", str(cap), "--parallel", str(max(2, int(base["parallel"]))), "--min-cap", str(min(cap, batch_cap // len(seeds))),
                "--batch-tokens", str(batch_cap), "--cost-limit", str(x["cost_limit"]), "--max-folds", str(x["max_folds"]), "--max-handoffs", str(x["max_handoffs"])]
-        for seed in x["seeds"]:
+        for seed in seeds:
             cmd += ["--run", f"{x['family']}:{x['level']}:{seed}"]
         p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
         (out / "batches").mkdir(parents=True, exist_ok=True)
@@ -144,28 +149,28 @@ def main() -> int:
         return DRIVER.round_results(rid, since), (stopped[-1][9:] if stopped else ("" if p.returncode == 0 else f"cb_run.py exit code {p.returncode}"))
 
     while not stop:
-        todo = sorted(((sum(count(arm, x) for x in tasks.values()), i, arm) for i, arm in enumerate(arms)
-                       if any(count(arm, x) < cfg["target"] for x in tasks.values())))
+        todo = sorted((low(arm), total(arm), i, arm) for i, arm in enumerate(arms) if low(arm) < cfg["target"])
         if not todo:
             break
-        arm = todo[0][2]
-        need = [x for x in tasks.values() if count(arm, x) < cfg["target"]]
+        arm = todo[0][3]                                 # the arm furthest behind; within it only the instances that are behind (a lost run is made up first)
+        seeds_of = {x["level"]: [s for s in x["seeds"] if have(arm, x, s) <= low(arm)] for x in tasks.values()}
+        need = [x for x in tasks.values() if seeds_of[x["level"]]]
         seen = lambda lv: [r["prompt_tokens"] for rs in merged().values() for k, v in rs.items() if k.split(":")[0] == lv for r in v]  # noqa: E731
-        est = {x["level"]: int(1.15 * max(seen(x["level"]))) * len(x["seeds"]) for x in need}
+        est = {x["level"]: int(1.15 * max(seen(x["level"]))) * len(seeds_of[x["level"]]) for x in need}
         left = cfg["max_tokens"] - used()
-        print("ESTIMATE " + json.dumps({"arm": arm, "prompt_tokens_expected": est, "used": used(), "cap": cfg["max_tokens"], "left": left}), flush=True)
+        print("ESTIMATE " + json.dumps({"arm": arm, "runs": {k: len(v) for k, v in seeds_of.items() if v}, "prompt_tokens_expected": est, "used": used(), "cap": cfg["max_tokens"], "left": left}), flush=True)
         if left < sum(est.values()):
             stop = f"token cap of the recheck: {used()} of {cfg['max_tokens']} used, {left} left; the next batch ({arm}) is expected to use about {sum(est.values())}"
             break
         share = {lv: int(left * v / sum(est.values())) for lv, v in est.items()}
         with ThreadPoolExecutor(max_workers=len(need)) as pool:
-            got = list(pool.map(lambda x: one(arm, x, share[x["level"]]), need))
+            got = list(pool.map(lambda x: one(arm, x, seeds_of[x["level"]], share[x["level"]]), need))
         for x, (results, why) in zip(need, got):
             figs = [E7.figures(r) for r in results]
             for f in figs:
                 state["runs"][arm].setdefault(f"{f['level']}:{f['seed']}", []).append(f)
             bad = next((f for f in figs if f["void"] or f["warning"] or f["critical"] or not f["usable"] or f["note"]["replies_longer_than_reserved"]), None)
-            stop = stop or why or (f"run {bad['run']} is not a clean run" if bad else "") or ("" if len(figs) == len(x["seeds"]) else "runs of the batch have no result")
+            stop = stop or why or (f"run {bad['run']} is not a clean run" if bad else "") or ("" if len(figs) == len(seeds_of[x["level"]]) else "runs of the batch have no result")
         state["batches"].append({"arm": arm, "levels": [x["level"] for x in need], "used": used()})
         out.mkdir(parents=True, exist_ok=True)
         sf.write_text(json.dumps(state, indent=1))

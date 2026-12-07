@@ -1,0 +1,102 @@
+{
+ "_comment": "Evolution e9 (user decision 2026-12-07; docs/survival_local_handoff.md section 18; docs/CONTEXTBENCH.md sections 32-33). The parent is e8's frontier (configs/cb_skills_e8_g02). Ten instances of two kinds, all under 0.5 x C: needle_retention K6-C36 and K8-C48 (T1, T2: e8's to the figure, one kind) and sudoku_sketchpad t100 (T4, seeds 1001-1004; the probe p1 found sudoku usable and kv_store R4000 not). T4's limits: C = 603,524 and F = 24 from pi_0's run without a cost limit (e6r-pi0, seed 2001), 100 operations: cost 301,762, folds 12, handoffs 50. Score: per kind the mean over its instances, then the mean over the kinds. Gates: more than 0.03 above the parent, no kind more than 0.05 below; two runs together for gate 2. The spending check is e8's. `max_tokens`: the step's cap of 120M less the 14M set aside for the reference lines on sudoku (configs/cb_sets_e9_reference.json). `evolver_may_read`: e8's own work (its combinations and replies), which the check of the evolver's requests treats as its own. No result of a fixed group stands in this file. Not to be used: K8-C60, seeds other than 1001-1004.",
+ "settings": {
+  "tasks": {
+   "T1": {
+    "family": "needle_retention",
+    "level": "K6-C36",
+    "seeds": [
+     1001,
+     1002,
+     1003
+    ],
+    "cost_limit": 77500,
+    "max_folds": 5,
+    "max_handoffs": 18,
+    "expect_tokens": 440000,
+    "kind": "needle"
+   },
+   "T2": {
+    "family": "needle_retention",
+    "level": "K8-C48",
+    "seeds": [
+     1001,
+     1002,
+     1003
+    ],
+    "cost_limit": 134396,
+    "max_folds": 10,
+    "max_handoffs": 24,
+    "expect_tokens": 740000,
+    "kind": "needle"
+   },
+   "T4": {
+    "family": "sudoku_sketchpad",
+    "level": "t100",
+    "seeds": [
+     1001,
+     1002,
+     1003,
+     1004
+    ],
+    "cost_limit": 301762,
+    "max_folds": 12,
+    "max_handoffs": 50,
+    "expect_tokens": 1150000,
+    "kind": "sudoku"
+   }
+  },
+  "spend": {
+   "family": "log_triage",
+   "level": "L3200",
+   "seeds": [
+    1001
+   ],
+   "token_cap": 4500000,
+   "expect_tokens": 3600000
+  },
+  "baseline_reps": 2,
+  "gate_margin": 0.03,
+  "task_drop": 0.05,
+  "spend_drop": 0.05,
+  "start_low": 0.0,
+  "start_high": 1.0,
+  "patience": 5,
+  "fallback_share": 0.2,
+  "handoff_min": 4,
+  "max_tokens": 106000000,
+  "spend_baseline": false,
+  "side_by_side": 2
+ },
+ "parallel": 4,
+ "models": {
+  "executor": "gpt-5.6-luna",
+  "summary": "gpt-5.6-luna"
+ },
+ "evolver": {
+  "backend": "proxy",
+  "model": "gpt-6.2-sol",
+  "tokenizer": "tiktoken:o200k_base",
+  "sampling": {},
+  "max_output_tokens": 16000
+ },
+ "evolver_fallback_model": "gpt-5.6-luna",
+ "evolver_may_not_read": [
+  "configs/cb_handoff_rule",
+  "configs/cb_skills_both",
+  "configs/cb_skills_handoff_only",
+  "configs/cb_skills_e6_g01",
+  "configs/cb_skills_g03",
+  "outputs/cb_evo/e7/combos",
+  "outputs/cb_evo/e7/generations/*/evolver_reply_*.txt"
+ ],
+ "pi0_files": [
+  "configs/cb_skills_pi0",
+  "configs/cb_policy_pi0"
+ ],
+ "evolver_may_read": [
+  "outputs/cb_evo/e8/combos/g*",
+  "outputs/cb_evo/e8/generations/*/evolver_reply_*.txt"
+ ],
+ "earlier_state": "outputs/cb_evo/e8/state.json"
+}

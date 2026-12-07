@@ -1,0 +1,94 @@
+{
+ "_comment": "Reference lines of e9 on its sudoku instances (user decision 2026-12-07: the fixed groups on the instances of the evolution set that lack them, one run each, under the step's cap). The needle instances have theirs from the calibration c2/c3 (docs/CONTEXTBENCH.md section 31). For the reports only: nothing of this goes to the evolver.",
+ "groups": [
+  {
+   "name": "none",
+   "arm": "none",
+   "skills": "",
+   "flags": [],
+   "fold": false,
+   "handoff": false
+  },
+  {
+   "name": "fold_only",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e6_g01",
+   "flags": [
+    "--handoff",
+    "--no-handoff"
+   ],
+   "fold": true,
+   "handoff": false
+  },
+  {
+   "name": "both",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_both",
+   "flags": [
+    "--handoff"
+   ],
+   "fold": true,
+   "handoff": true
+  }
+ ],
+ "items": [
+  {
+   "id": "t100-1001",
+   "family": "sudoku_sketchpad",
+   "level": "t100",
+   "seed": 1001,
+   "kind": "sudoku",
+   "cost_limit": 301762,
+   "max_folds": 12,
+   "max_handoffs": 50,
+   "token_cap": 1550000,
+   "expect": 1150000,
+   "reps": 1
+  },
+  {
+   "id": "t100-1002",
+   "family": "sudoku_sketchpad",
+   "level": "t100",
+   "seed": 1002,
+   "kind": "sudoku",
+   "cost_limit": 301762,
+   "max_folds": 12,
+   "max_handoffs": 50,
+   "token_cap": 1550000,
+   "expect": 1150000,
+   "reps": 1
+  },
+  {
+   "id": "t100-1003",
+   "family": "sudoku_sketchpad",
+   "level": "t100",
+   "seed": 1003,
+   "kind": "sudoku",
+   "cost_limit": 301762,
+   "max_folds": 12,
+   "max_handoffs": 50,
+   "token_cap": 1550000,
+   "expect": 1150000,
+   "reps": 1
+  },
+  {
+   "id": "t100-1004",
+   "family": "sudoku_sketchpad",
+   "level": "t100",
+   "seed": 1004,
+   "kind": "sudoku",
+   "cost_limit": 301762,
+   "max_folds": 12,
+   "max_handoffs": 50,
+   "token_cap": 1550000,
+   "expect": 1150000,
+   "reps": 1
+  }
+ ],
+ "max_tokens": 14000000,
+ "parallel": 4,
+ "models": {
+  "executor": "gpt-5.6-luna",
+  "summary": "gpt-5.6-luna"
+ }
+}

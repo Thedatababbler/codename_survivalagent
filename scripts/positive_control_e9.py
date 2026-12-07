@@ -229,10 +229,11 @@ def main() -> int:
             E9.check_settings({**E9.SETTINGS, **c})
             n_items = sum(len(x["seeds"]) for x in c["tasks"].values())
             e8cfg = json.loads((ROOT / "configs" / "cb_evolution_e8.json").read_text())
-            needle = all({k: v for k, v in c["tasks"][t].items() if k != "kind"} == {k: v for k, v in e8cfg["settings"]["tasks"][t].items()} for t in ("T1", "T2"))
-            checks["configs/cb_evolution_e9.json: 10 instances; the two needle levels are e8's to the figure and one kind; margins 0.03 and 0.05, two baseline runs, patience 5, a cap of 120M prompt tokens; the spending check is e8's; what the evolver may not read is e8's list; nothing taken over"] = (
+            ref_cap = json.loads((ROOT / "configs" / "cb_sets_e9_reference.json").read_text())["max_tokens"]   # the reference lines count under the step's cap
+            needle = all({k: v for k, v in c["tasks"][t].items() if k not in ("kind", "token_cap")} == {k: v for k, v in e8cfg["settings"]["tasks"][t].items()} for t in ("T1", "T2"))
+            checks["configs/cb_evolution_e9.json: 10 instances; the two needle levels are e8's to the figure and one kind; margins 0.03 and 0.05, two baseline runs, patience 5, a cap of 120M prompt tokens together with the reference lines' set; the spending check is e8's; what the evolver may not read is e8's list; nothing taken over"] = (
                 n_items == 10 and needle and c["tasks"]["T1"]["kind"] == c["tasks"]["T2"]["kind"] and c["spend"] == e8cfg["settings"]["spend"]
-                and (c["baseline_reps"], c["gate_margin"], c["task_drop"], c["spend_drop"], c["patience"], c["max_tokens"]) == (2, 0.03, 0.05, 0.05, 5, 120_000_000)
+                and (c["baseline_reps"], c["gate_margin"], c["task_drop"], c["spend_drop"], c["patience"], c["max_tokens"] + ref_cap) == (2, 0.03, 0.05, 0.05, 5, 120_000_000)
                 and cfg["evolver_may_not_read"] == e8cfg["evolver_may_not_read"] and "adopt" not in cfg and cfg["evolver"] == e8cfg["evolver"])
         else:
             notes["settings file"] = "configs/cb_evolution_e9.json is not written yet"

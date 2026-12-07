@@ -44,10 +44,13 @@ handoff:
 # What is reserved for the reply of one executor call under a cost limit, in tokens (the program's own count); user
 # decision 2026-12-05. Measured on runs, per task: needle_retention replies are 6 tokens (310 calls of c1-c3);
 # log_triage replies repeat the delivery (largest seen 1,098 on L3200, 2,122 on L6400; the largest delivery is 1,121
-# and 2,194 tokens); sudoku_sketchpad t100 1,703. The figure is the largest reply seen plus a margin. A reply longer
+# and 2,194 tokens); sudoku_sketchpad t100 1,703; kv_store R4000 4,843. The figure is the largest reply seen plus a margin. A reply longer
 # than this is booked in full, counted, and stops the batch (scripts/cb_run.py).
 output_grant:
   default: 512
   needle_retention: 512
   log_triage: {default: 2816, L1600: 1024, L3200: 1536, L6400: 2816}
   sudoku_sketchpad: 2304
+  # 2026-12-07: kv_store R4000 replies rewrite the records to disk; longest seen 4,843 and 4,731 (pi_0 without a cost limit,
+  # probe p1, seeds 5001-5002; the program's own count). Other levels of the family have not been measured under a cost limit.
+  kv_store: {default: 512, R4000: 6656}

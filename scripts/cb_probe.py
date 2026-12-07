@@ -163,7 +163,7 @@ def report(out: Path, cfg: dict) -> dict:
 
 def used(out: Path, cfg: dict) -> int:
     rounds = {b["round"] for ph in ("free", "limited") for b in _safe(cfg, ph)}
-    return sum(ln["prompt_tokens"] for r in rounds for ln in lines_of(out, r))
+    return int(cfg.get("used_before", 0)) + sum(ln["prompt_tokens"] for r in rounds for ln in lines_of(out, r))
 
 
 def _safe(cfg: dict, phase: str) -> list[dict]:

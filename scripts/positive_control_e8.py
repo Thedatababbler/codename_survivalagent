@@ -157,6 +157,15 @@ def main() -> int:
             E8.leaks(shown[0] + "\n    " + sorted(rule_lines)[0] + "\n", prints) == [sorted(rule_lines)[0]]
             and E8.leaks(shown[0] + "\nas in handoff_only\n", prints) == ["the name `handoff_only`"]
             and _own_line(evolution, good, P0, work))
+        ex, _, asked_x = evolution("exchange", P0, [good(60), good(61)])
+        line = sorted(rule_lines)[0]
+        ex.guarded([{"role": "user", "content": shown[0]}, {"role": "assistant", "content": "def decide(state):\n    " + line}, {"role": "user", "content": "Your proposal was not accepted"}])
+        try:
+            ex.guarded([{"role": "user", "content": shown[0] + "\n    " + line}])
+            caught = False
+        except E8.Leak:
+            caught = True
+        checks["a line the evolver wrote in its first answer of an exchange is its own when the answer goes back with the problems found (e8's g04 was stopped by this, 2026-12-06); the same line in what the loop itself writes is still caught"] = len(asked_x) == 1 and caught
 
         # ---------------------------------------------------------------- 4. the settings file
         cfg = json.loads((ROOT / "configs" / "cb_evolution_e8.json").read_text())

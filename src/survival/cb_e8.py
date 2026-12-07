@@ -95,7 +95,10 @@ class E8(E7.E7):
         return fingerprints(self.forbidden, [*self.allowed, *(p for p in own if p.exists())])
 
     def guarded(self, msgs: list[dict], **kw: Any) -> tuple[str, int, int]:
-        bad = leaks("\n".join(str(m.get("content", "")) for m in msgs), self.prints())
+        # what the evolver answered earlier in this same exchange is its own work too (it is saved only after the
+        # exchange): e8's g04 was stopped by a line of its own first answer that also stands in a proposal of e7
+        own = set().union(*[lines_of(str(m.get("content", ""))) for m in msgs if m.get("role") == "assistant"] or [set()])
+        bad = leaks("\n".join(str(m.get("content", "")) for m in msgs if m.get("role") != "assistant"), self.prints() - own)
         if bad:
             self.state["stopped"] = f"a request to the evolver held {len(bad)} piece(s) of what it may not read; it was not sent"
             self.save()

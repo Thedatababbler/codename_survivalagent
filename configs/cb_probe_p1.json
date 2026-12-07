@@ -1,0 +1,19 @@
+{
+ "_comment": "Probe of two further kinds of task under 0.5 x C (user decision 2026-12-07; docs/survival_local_handoff.md section 18; docs/CONTEXTBENCH.md section 32). kv_store R4000 and sudoku_sketchpad t100 are the middle levels of their families that have been run before. C is pi_0's cost on the unified interface without a cost limit: sudoku t100 has one such run (survival-test outputs/cb/e6r-pi0 run r832e63e86418, seed 2001: cost 603,523.6, 24 folds, 100/100 delivered, score 1.0); kv_store R4000 has none with a cost and gets two (phase `free`). Fold limit = half of F, handoff limit = half of the operations, both rounded up, as for needle_retention. Groups: pi_0 and e8's frontier (g02, configs/cb_skills_e8_g02, a copy of e8's combos/g02) on the unified interface with handing off allowed, and the group without management. Seeds 5001-5002 are the probe's own. `limited_token_cap`: a run cannot use more prompt tokens than its cost limit / 0.2 (the input price per million). Not to be used: K8-C60; the seeds of the evolution and of the test.",
+ "tasks": {
+  "kv": {"family": "kv_store", "level": "R4000", "operations": 64, "free_token_cap": 2400000, "free_expect": 1600000},
+  "sudoku": {"family": "sudoku_sketchpad", "level": "t100", "operations": 100,
+             "measured": {"C": 603524, "F": 24, "max_folds": 12, "max_handoffs": 50, "source": "survival-test outputs/cb/e6r-pi0/r832e63e86418 (pi_0, unified interface, no cost limit, seed 2001)"},
+             "limited_token_cap": 1550000, "limited_expect": 1000000}
+ },
+ "share": 0.5,
+ "seeds": [5001, 5002],
+ "groups": [
+  {"name": "pi0", "arm": "evolved", "skills": "configs/cb_skills_pi0", "flags": ["--handoff"]},
+  {"name": "none", "arm": "none", "skills": "", "flags": []},
+  {"name": "e8", "arm": "evolved", "skills": "configs/cb_skills_e8_g02", "flags": ["--handoff"]}
+ ],
+ "max_tokens": 15000000,
+ "parallel": 2,
+ "models": {"executor": "gpt-5.6-luna", "summary": "gpt-5.6-luna"}
+}

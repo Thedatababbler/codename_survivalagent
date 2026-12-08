@@ -305,9 +305,11 @@ def main() -> int:
                 return subprocess.run(cmd, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT).returncode
         n0 = len(lines_of(out, b["group"], b["level"]))
         before = {x["id"]: have(out, b["group"], x) for x in xs}
+        blog = out / "batches" / f"{rid}.log"
+        at = blog.stat().st_size if blog.is_file() else 0   # the log is appended to: only what this start writes says how it ended
         code = launch(xs, left)
         lost = [x for x in xs if have(out, b["group"], x) == before[x["id"]]]
-        text = (out / "batches" / f"{rid}.log").read_text(encoding="utf-8")
+        text = blog.read_bytes()[at:].decode("utf-8", "replace")
         stopped = [ln for ln in text.splitlines() if ln.startswith("STOPPED: ")]
         if lost and not stopped:                           # a run without a result: once more; the start that gave nothing is counted
             for x in lost:

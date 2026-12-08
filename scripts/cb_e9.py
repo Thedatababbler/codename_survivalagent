@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Evolution e9 (docs/survival_local_handoff.md section 18; docs/CONTEXTBENCH.md section 33). SPENDS quota.
 
-    python scripts/cb_e9.py --out outputs/cb_evo/e9 [--baseline-only] [--max-generations N] [--resume "<why>"]
+    python scripts/cb_e9.py --out outputs/cb_evo/e9 [--baseline-only] [--max-generations N] [--resume "<why>"] [--move-commit "<why>"]
 
 e7's driver with e8's frontier as the first parent, several kinds of task and the check of every request to the
 evolver (src/survival/cb_e9.py). Runs from a fixed commit. ``--resume``: an evolution that stopped is taken up
@@ -42,7 +42,40 @@ def extra(cfg: dict, out: Path) -> dict:
             "own": globbed(cfg["evolver_may_read"], "e8's own work"), "earlier": ROOT / cfg["earlier_state"], "resume": RESUME[0]}
 
 
+MAY_DIFFER = ("scripts/cb_run.py", "src/survival/cb_e9.py")     # the batch driver and this loop: how a batch ends, not how a run goes
+
+
+def move_commit(out: Path, why: str) -> None:
+    """An evolution that stopped is taken up at a later commit (user decision 2026-12-08: the rule on long replies
+    changed in the drivers only). Allowed when nothing a run executes differs between the two commits but the
+    files of ``MAY_DIFFER``; the earlier commit and the reason are kept in ``commit_moves.jsonl``."""
+    import json
+    import subprocess
+    import time
+
+    import cb_test_e6 as TEST
+
+    f = out / "commit.json"
+    rec = json.loads(f.read_text())
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if rec["commit"] == head:
+        return
+    skills = [str(p.relative_to(ROOT)) for p in (ROOT / "configs").glob("cb_skills_*")]
+    diff = subprocess.run(["git", "diff", "--name-only", rec["commit"], head, "--", *TEST.RUN_CODE, *skills, "configs/cb_evolution_e9.json"], cwd=ROOT, capture_output=True, text=True)
+    changed = [x for x in diff.stdout.split() if x not in TEST.NOT_RUN_CODE and x not in MAY_DIFFER]
+    if diff.returncode != 0 or changed:
+        raise SystemExit(f"between {rec['commit'][:12]} and {head[:12]} the code of a run differs ({', '.join(changed) or diff.stderr.strip()}): not taken up here")
+    with (out / "commit_moves.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "from": rec["commit"], "to": head, "why": why}) + "\n")
+    f.write_text(json.dumps({"commit": head, "directory": str(ROOT)}))
+
+
 if __name__ == "__main__":
+    if "--move-commit" in sys.argv:                     # --move-commit "<why>" (with --out)
+        i = sys.argv.index("--move-commit")
+        why = sys.argv[i + 1]
+        del sys.argv[i:i + 2]
+        move_commit(Path(sys.argv[sys.argv.index("--out") + 1]).resolve(), why)
     if "--resume" in sys.argv:
         i = sys.argv.index("--resume")
         RESUME[0] = sys.argv[i + 1]

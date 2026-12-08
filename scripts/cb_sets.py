@@ -12,8 +12,8 @@ level, seed, kind, the three limits, how many runs each group makes of it). A ba
 of one level that still lack a run of the current round, run side by side; ``first`` names the batches that go
 before all others (to set the expected use against the real one). Before every batch its expected use is set
 against what is left of the cap (ESTIMATE); a batch the rest cannot hold is not started. A run without a result is
-made once more. It stops at a void run, a CRITICAL breach, a run not graded from snapshots, a reply longer than
-reserved, and a batch that stopped for a reason of its own; a WARNING (an attempt the sandbox refused) is counted
+made once more. It stops at a void run, a CRITICAL breach, a run not graded from snapshots, a run whose cost is
+above its cost limit, and a batch that stopped for a reason of its own; a WARNING (an attempt the sandbox refused) is counted
 and reported, and the runs go on. From a fixed commit.
 
 A set with ``"test": true`` is the only one that may name the test's level and seeds (from 4001); every other set
@@ -335,8 +335,10 @@ def main() -> int:
                 st["warnings"].append({"round": rid, "run": ln["run"], "warning": ln["warning"]})
             if ln["void"] or ln["critical"]:
                 stop = stop or f"{rid} run {ln['run']}: {ln['critical']} CRITICAL{', void' if ln['void'] else ''}"
-            if int(k.get("replies_over_reservation") or 0):
-                stop = stop or f"{rid} run {ln['run']}: a reply longer than what was reserved under the cost limit"
+            if int(k.get("replies_over_reservation") or 0):  # user decision 2026-12-08: counted and reported; only a cost above the limit stops
+                st.setdefault("long_replies", []).append({"round": rid, "run": ln["run"], "replies": int(k["replies_over_reservation"])})
+            if k.get("cost_limit") and float(ln["cost"]) > float(k["cost_limit"]):
+                stop = stop or f"{rid} run {ln['run']}: its cost {ln['cost']} is above the cost limit {k['cost_limit']}"
         if not stop and stopped:
             stop = f"{rid}: {stopped[-1][9:]}"
         if not stop and code != 0 and not new:

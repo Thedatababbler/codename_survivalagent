@@ -157,6 +157,19 @@ def main() -> int:
             kv[:2] == [(1001, 1002), (1002,)] and r_l["gate1"]["passed"] and len(evo_l.state["lost"]) == 1 and evo_l.state["stopped"] == ""
             and evo_l.used_tokens() - used0 == sum(r["prompt_tokens"] for rs in evo_l.state["combos"]["g01"]["runs"].values() for r in rs)
             + sum(r["prompt_tokens"] for rs in evo_l.state["combos"]["p0"]["runs"].values() for r in rs if r["level"] == "L3200") + evo_l.state["lost"][0]["tokens_counted"])
+        long_k = {"constraints": {**PC7.LIMITED["constraints"], "replies_over_reservation": 2}}
+        evo_o, _, _ = evolution("long", {**flat("p0", 0.5), **up(0.6), **spend, ("g01", "t100"): {"rewards": [[0.6, 0.6]] * 2, "over": long_k}}, [good(60)])
+        evo_o.baseline()
+        r_o = evo_o.generation()
+        evo_a, ba, _ = evolution("above", {**flat("p0", 0.5), **up(0.6), **spend,
+                                           ("g01", "t100"): {"rewards": [[0.6, 0.6]] * 2, "over": {**long_k, "cost": {"total": PC7.LIMITED["constraints"]["cost_limit"] + 1.0, "by_role": {}}}}}, [good(60)])
+        evo_a.baseline()
+        evo_a.generation()
+        notes["long replies"] = {"counted": evo_o.state.get("long_replies"), "stopped": evo_o.state["stopped"], "above": evo_a.state["stopped"]}
+        checks["user decision 2026-12-08: a reply longer than what was reserved stops nothing when the run's cost is within its limit -- it is counted per run and the candidate goes through both gates; a run whose real cost is above its cost limit stops the evolution after that round"] = (
+            r_o["gate1"]["passed"] and r_o["gate2"]["accepted"] and evo_o.state["stopped"] == "" and len(evo_o.state["long_replies"]) == 4
+            and all(x["replies"] == 2 and x["combination"] == "g01" for x in evo_o.state["long_replies"])
+            and "above the cost limit" in evo_a.state["stopped"] and sum(1 for x in ba if x[0] == "g01") == 4)
         plan_i = {**flat("p0", 0.5), **up(0.6), **spend, ("g01", "t100"): {"rewards": [[0.6, 0.6]] * 4, "lose": {0: [1001], 1: [1001]}}}
         evo_i, bi, asked_i = evolution("interrupted", plan_i, [good(60), good(61)])
         evo_i.baseline()

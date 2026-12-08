@@ -36,6 +36,18 @@ from survival.skills import load_skillset  # noqa: E402
 PI0 = ROOT / "configs" / "cb_skills_pi0"
 
 
+def cost_above_limit(r: dict) -> str:
+    """Why a run under a cost limit stops what follows it: its real cost is above the limit (a reply longer than what
+    was reserved for it is booked in full and can carry the run over). A long reply that leaves the cost within the
+    limit stops nothing; it is counted in the run's record (user decision 2026-12-08)."""
+    k = r.get("constraints") or {}
+    lim, cost = k.get("cost_limit") or 0, r.get("cost")
+    cost = cost.get("total") if isinstance(cost, dict) else cost
+    if lim and cost is not None and float(cost) > float(lim):
+        return f"run {r['run']}: its cost {float(cost):.1f} is above the cost limit {float(lim):.1f} ({k.get('replies_over_reservation') or 0} repl(ies) longer than reserved)"
+    return ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--round", required=True)
@@ -113,9 +125,9 @@ def main() -> int:
         if r["exit_status"] in ("TokensExhausted", "RoundBudgetExhausted"):
             stop = f"run {r['run']} used its whole cap"
             break
-        over = (r.get("constraints") or {}).get("replies_over_reservation") or 0
-        if over and a.cost_limit:                       # 2026-12-05: the limit was not kept to the letter; nothing goes on from here
-            stop = f"run {r['run']}: {over} repl{'y' if over == 1 else 'ies'} longer than what was reserved under the cost limit"
+        above = cost_above_limit(r)                     # 2026-12-08 (user): a reply longer than reserved is only counted; a run whose cost is above its limit stops
+        if above and a.cost_limit:
+            stop = above
             break
     if not a.child:
         print(breach.report_section(scans))
@@ -159,9 +171,9 @@ def parallel(a, jobs) -> int:
             if mine:
                 used += mine[-1]["prompt_tokens"]
                 print(json.dumps(mine[-1]), flush=True)
-                over = (mine[-1].get("constraints") or {}).get("replies_over_reservation") or 0
-                if over and a.cost_limit:
-                    stop = stop or f"run {mine[-1]['run']}: {over} repl{'y' if over == 1 else 'ies'} longer than what was reserved under the cost limit"
+                above = cost_above_limit(mine[-1])
+                if above and a.cost_limit:
+                    stop = stop or above
             else:                                       # no figures: its whole cap counts as used
                 used += job["cap"]
                 stop = stop or f"{fam}:{lv} rep {rep} ended without a result (exit code {code}); see {job['log'].name}"

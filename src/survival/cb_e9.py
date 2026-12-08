@@ -16,7 +16,10 @@ The loop is e8's (two gates, the spending check, the check of every request to t
 - a run that ends without a result (the model service failing for a moment) is made once more; what it used is
   counted under the cap by the level's expected use;
 - a generation that was interrupted is taken up where it stopped (``pending``): the runs it has are kept, the
-  evolver is not asked again.
+  evolver is not asked again;
+- a reply longer than what was reserved for it under a cost limit stops nothing (user decision 2026-12-08): it is
+  counted (``long_replies`` of the state) and reported; the evolution stops when a run's real cost is above its
+  cost limit.
 """
 
 from __future__ import annotations
@@ -39,6 +42,13 @@ DOCS = E7.DOCS
 SPEND = "T3"                            # the task of the spending check keeps the name it had in e8
 SETTINGS: dict[str, Any] = {**E8.SETTINGS, "gate_margin": 0.03, "task_drop": 0.05, "max_tokens": 120_000_000, "side_by_side": 2}
 EVOLUTION_SEEDS = range(1001, 1005)
+
+
+def cost_above_limit(r: dict[str, Any]) -> str:
+    """A run under a cost limit whose real cost is above the limit: the only thing about a long reply that stops the
+    evolution (user decision 2026-12-08)."""
+    lim, cost = (r.get("constraints") or {}).get("cost_limit") or 0, (r.get("cost") or {}).get("total")
+    return f"run {r['run']}: its cost {float(cost):.1f} is above the cost limit {float(lim):.1f}" if lim and cost is not None and float(cost) > float(lim) else ""
 
 
 def check_settings(s: dict[str, Any]) -> None:
@@ -287,9 +297,12 @@ class E9(E8.E8):
             for _ in range(n_lost):                        # a start without a result: counted under the cap by the level's expected use
                 self.state["lost"].append({"combination": cid, "task": t, "tokens_counted": self.expect(self.spec[t]["level"])})
             self.save()
-            over = next((f for f in figs if f["note"].get("replies_longer_than_reserved")), None)
-            stop = stop or why or (f"run {over['run']}: a reply longer than what was reserved under the cost limit" if over else "") \
-                or self.stop_reason(figs, expected=len(todo[t]))
+            for r, f in zip(results, figs):                 # user decision 2026-12-08: a reply longer than reserved is counted and reported, it stops nothing
+                if f["note"].get("replies_longer_than_reserved"):
+                    self.state.setdefault("long_replies", []).append({"combination": cid, "task": t, "run": f["run"], "seed": f["seed"], "replies": f["note"]["replies_longer_than_reserved"]})
+            self.save()
+            above = next((w for w in (cost_above_limit(r) for r in results) if w), "")
+            stop = stop or why or above or self.stop_reason(figs, expected=len(todo[t]))
         return stop
 
     # ------------------------------------------------------------------ the baseline

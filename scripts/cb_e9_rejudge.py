@@ -48,7 +48,7 @@ def main() -> int:
     ap.add_argument("--why", required=True)
     a = ap.parse_args()
     out = Path(a.out).resolve()
-    slack = float(json.loads((ROOT / "configs" / "cb_evolution_e9.json").read_text())["spend_cost_slack"])
+    slack = float(json.loads((ROOT / "configs" / "cb_evolution_e9.json").read_text())["settings"]["spend_cost_slack"])
     st = json.loads((out / "state.json").read_text())
     rec = rejudge(st, a.generation, slack, a.why)
     (out / "state.json").write_text(json.dumps(st, indent=1), encoding="utf-8")

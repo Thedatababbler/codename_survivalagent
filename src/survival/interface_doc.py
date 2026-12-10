@@ -100,7 +100,9 @@ time, until it answers "none" or names an action already taken before this call.
   returns. A call that returns the context unchanged without having started a sub-agent is not counted as a handoff
   and costs nothing. A call that started a sub-agent is counted (one handoff, whatever became of it) and what it
   spent stays spent; it has failed when the sub-agent failed or the context stays as it was. A result that breaks a
-  rule changes nothing; the program then compacts with the baseline's `compact`.
+  rule changes nothing; the program then compacts with the baseline's `compact`. `handoff` may return a context
+  other than the one it was given only in a call that has called `tools.spawn`; without that the whole call falls
+  back. A rewrite that keeps only pieces of the original text and uses no sub-agent is a `compact`.
 {give_up}- An action that the run does not allow, or whose count is used up (compactions: {g('max_folds')}; handoffs: {g('max_handoffs')}), is
   written down and nothing is managed before that call.
 `observe(output, state)` is called on the output of every command of the executor before it enters the context. It

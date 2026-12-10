@@ -64,7 +64,8 @@ def main() -> int:
     st = json.loads((Path(a.out) / "state.json").read_text())
     hist = st["history"]
     out: dict = {"frontier": st["frontier"], "generation": st["generation"], "no_change": st["no_change"], "stopped": st["stopped"],
-                 "lost": len(st.get("lost", [])), "long_replies": st.get("long_replies", [])}
+                 "lost": len(st.get("lost", [])), "long_replies": st.get("long_replies", []),
+                 "fallback_batches": st.get("fallback_batches", [])}
     used = sum(r["prompt_tokens"] for c in st["combos"].values() for rs in c["runs"].values() for r in rs) + sum(x["tokens_counted"] for x in st.get("lost", []))
     out["prompt_tokens_used"] = {"runs": used, "cap": st["settings"]["max_tokens"]}
     recs = [h for h in hist if not a.generation or h["generation"] == a.generation]

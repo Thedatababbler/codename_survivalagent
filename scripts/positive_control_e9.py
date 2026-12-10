@@ -170,6 +170,41 @@ def main() -> int:
             r_o["gate1"]["passed"] and r_o["gate2"]["accepted"] and evo_o.state["stopped"] == "" and len(evo_o.state["long_replies"]) == 4
             and all(x["replies"] == 2 and x["combination"] == "g01" for x in evo_o.state["long_replies"])
             and "above the cost limit" in evo_a.state["stopped"] and sum(1 for x in ba if x[0] == "g01") == 4)
+        many_fb = {"policy": {"calls": {"decide": 40, "compact": 8, "remind": 2, "observe": 0, "handoff": 10}, "fallbacks": 20, "fallback_reasons": {"handoff: no_spawn": 20}}}
+        evo_f, _, _ = evolution("fellback", {**flat("p0", 0.5), **up(0.6), **spend, ("g01", "t100"): {"rewards": [[0.6, 0.6]] * 2, "over": many_fb}}, [good(60)])
+        evo_f.baseline()
+        r_f = evo_f.generation()
+        notes["fallback batches"] = evo_f.state.get("fallback_batches")
+        checks["user decision 2026-12-10: a batch in which more than 20% of the function calls fell back to pi_0 stops nothing -- it is counted per batch (40 of 120 calls, twice) and the candidate goes through the gates as any other"] = (
+            r_f["gate1"]["passed"] and r_f["gate2"]["accepted"] and evo_f.state["stopped"] == "" and len(evo_f.state["fallback_batches"]) == 2
+            and all(x == {"combination": "g01", "task": LEVELS["t100"], "fell_back": 40, "function_calls": 120} for x in evo_f.state["fallback_batches"]))
+
+        # ---- the trial run of a rewritten handoff on a made-up context (user decision 2026-12-10)
+        from survival import cb_trial as TRIAL
+        from survival import interface_doc as DOC
+        from orchestra.sandbox.guard import require_sandbox
+
+        require_sandbox("positive control e9: trial runs")
+        par = POLICY.functions_of(load_skillset(PARENT))
+        direct = ("def handoff(messages, state, tools):\n    if len(messages) < 6:\n        return messages\n"
+                  "    keep = messages[2]['content'].splitlines()[:2]\n"
+                  "    return messages[:2] + [{'summary': True, 'content': '\\n'.join(keep)}] + messages[4:]\n")
+        primed = ("def handoff(messages, state, tools):\n    if not state['scratch'].get('ready') or len(messages) < 6:\n        return messages\n"
+                  "    keep = messages[2]['content'].splitlines()[:2]\n"
+                  "    return messages[:2] + [{'summary': True, 'content': '\\n'.join(keep)}] + messages[4:]\n")
+        primer = "def compact(messages, state, tools):\n    state['scratch']['ready'] = 1\n    return messages\n"
+        tw = ROOT / "outputs" / "cb_trial"
+        t_par = TRIAL.run(par, ["handoff"], [], work=tw)
+        t_direct = TRIAL.run({**par, "handoff": direct}, ["handoff"], [], work=tw)
+        t_primed = TRIAL.run({**par, "handoff": primed, "compact": primer}, ["handoff"], [], work=tw)
+        t_unprimed = TRIAL.run({**par, "handoff": primed}, ["handoff"], [], work=tw)
+        notes["trial on a made-up context"] = {"parent": t_par, "direct": t_direct, "primed": t_primed, "unprimed": t_unprimed}
+        checks["trial run, no recorded call of handoff: a rewritten handoff is called on a made-up context after the candidate's own compact (one scratch); one that returns another context without having called tools.spawn is sent back to the evolver -- also when it acts only on what compact left in scratch; the parent's handoff passes, and so does one whose condition nothing sets"] = (
+            t_par == [] and t_unprimed == [] and len(t_direct) == 1 and len(t_primed) == 1
+            and all(x.startswith("handoff: failed a trial run on a made-up context") and "no_spawn" in x for x in t_direct + t_primed))
+        doc = DOC.text("stream", prices={}, models=PC6.MODELS, limits=PC6.LIMITS)
+        checks["the interface description states the rule on a handoff's rewrite (only in a call that has called tools.spawn; without it the whole call falls back; a rewrite from pieces of the original text without a sub-agent is a compact) and holds no advice"] = (
+            "only in a call that has called `tools.spawn`" in " ".join(doc.split()) and "uses no sub-agent is a `compact`" in " ".join(doc.split()) and DOC.advice_problems(doc) == [])
         plan_i = {**flat("p0", 0.5), **up(0.6), **spend, ("g01", "t100"): {"rewards": [[0.6, 0.6]] * 4, "lose": {0: [1001], 1: [1001]}}}
         evo_i, bi, asked_i = evolution("interrupted", plan_i, [good(60), good(61)])
         evo_i.baseline()

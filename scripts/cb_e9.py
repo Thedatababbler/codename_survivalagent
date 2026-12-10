@@ -42,7 +42,9 @@ def extra(cfg: dict, out: Path) -> dict:
             "own": globbed(cfg["evolver_may_read"], "e8's own work"), "earlier": ROOT / cfg["earlier_state"], "resume": RESUME[0]}
 
 
-MAY_DIFFER = ("scripts/cb_run.py", "src/survival/cb_e9.py")     # the batch driver and this loop: how a batch ends, not how a run goes
+# the batch driver and this loop (how a batch ends, not how a run goes); 2026-12-10: the trial run of a proposal and the
+# interface description given to the evolver -- neither is executed by a run
+MAY_DIFFER = ("scripts/cb_run.py", "src/survival/cb_e9.py", "src/survival/cb_trial.py", "src/survival/interface_doc.py")
 
 
 def move_commit(out: Path, why: str) -> None:

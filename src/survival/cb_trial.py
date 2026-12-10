@@ -17,6 +17,16 @@ one return of a generation). The evolver is told which function, which check, an
 an exception only its type -- never a text that could carry a piece of a context.
 
 The samples hold contexts of runs: they stay in the run directories, are never copied, and are not for an evolver.
+
+2026-12-10 (user decision; e9's g06): a ``handoff`` that rewrote the context without a sub-agent passed the trial
+and fell back at each of its 70 calls of the runs. It acted only on what the parent's ``compact`` had left in
+``scratch``, and the trial called it with an empty one. Two additions, both for a rewritten ``handoff``:
+
+- on the recorded calls it is tried a second time with the ``scratch`` the run had at that call;
+- when no recorded run holds a call of ``handoff`` (the parents so far never handed off), it is called on a
+  made-up context (``synthetic``): the candidate's own ``compact`` first, on a context that grows, with a stand-in
+  summarizer that answers with the marked lines of what it is given, then ``handoff`` with the scratch that
+  leaves. A call that returns another context without having called ``tools.spawn`` fails the trial.
 """
 
 from __future__ import annotations
@@ -53,8 +63,9 @@ def load(run_dirs: list[Path], max_runs: int = MAX_RUNS) -> list[dict[str, list[
             row = json.loads(line)
             if row.get("fn") in per:
                 per[row["fn"]].append(row)
-        per["handoff"] = list(per["compact"])
-        if any(per.values()):
+        per["handoff_recorded"] = list(per["handoff"])
+        per["handoff"] = per["handoff"] or list(per["compact"])
+        if any(v for k, v in per.items() if k != "handoff_recorded"):
             out.append(per)
         if len(out) >= max_runs:
             break
@@ -75,11 +86,11 @@ def _spawner(brief: str, carry: str, budget: float, max_steps: int, window: int,
     return STUB_RESULT
 
 
-def _one(pol: POLICY.Policy, fn: str, row: dict[str, Any]) -> str:
-    """'' when the call passes the checks of a run, else 'kind: text'."""
+def _one(pol: POLICY.Policy, fn: str, row: dict[str, Any], scratch: dict[str, Any] | None = None) -> str:
+    """'' when the call passes the checks of a run, else 'kind: text'. ``scratch``: used in place of the trial's own."""
     from survival.lh import policy as LH
 
-    st = {**row["state"], "scratch": dict(pol.scratch)}
+    st = {**row["state"], "scratch": dict(pol.scratch if scratch is None else scratch)}
     try:
         if fn == "decide":
             a = pol._run("decide", {"state": st})
@@ -121,7 +132,7 @@ def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, lis
         sandboxed: bool = True, work: Path | None = None) -> list[str]:
     """The problems of the trial, one line per function that failed (empty: all passed, or nothing to try on).
     ``sources``: the five functions of the candidate (the parent's, with the rewrites in place)."""
-    if not samples or not changed:
+    if not changed or (not samples and "handoff" not in changed):
         return []
     skills = {doc: SimpleNamespace(triggers=[], functions={n: sources[n] for n in POLICY.ALL if POLICY.HOME[n] == doc and n in sources})
               for doc in {POLICY.HOME[n] for n in POLICY.ALL}}
@@ -141,6 +152,8 @@ def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, lis
                     for row in rows[::step][:PER_RUN[fn]]:
                         tried += 1
                         bad = _one(pol, fn, row)
+                        if not bad and fn == "handoff" and isinstance(row["state"].get("scratch"), dict) and row["state"]["scratch"]:
+                            bad = _one(pol, fn, row, scratch=row["state"]["scratch"])   # with what the run's functions had left
                         if bad:
                             failed += 1
                             first = first or bad
@@ -149,7 +162,89 @@ def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, lis
             if failed:
                 problems.append(f"{fn}: failed a trial run on recorded calls of earlier runs ({failed} of {tried} calls; "
                                 f"the first: {first}). In a run each of these calls would have fallen back to the fixed function")
+        if "handoff" in changed and not any(per.get("handoff_recorded") for per in samples) and not any(p.startswith("handoff:") for p in problems):
+            tried, failed, first = synthetic(skills, Path(tmp), sandboxed)
+            if failed:
+                problems.append(f"handoff: failed a trial run on a made-up context ({failed} of {tried} calls; the first: {first}). "
+                                f"In a run each of these calls would have fallen back")
     return problems
+
+
+# ------------------------------------------------------------------ a made-up context (2026-12-10)
+
+MARK = "ENTRY-"     # the lines a made-up task asks to keep; the stand-in summarizer answers with them
+SYNTHETIC_STATE = {"context": 0.8, "round_tokens": 0.3, "window": 30720, "free_tokens": 6000, "growth": [0.05, 0.05, 0.05, 0.05, 0.05],
+                   "compactions": 0, "steps_since_compaction": None, "last_kept_first": None, "last_kept_resummary": None,
+                   "just_rolled_back": False, "just_compacted": False, "summary_max_tokens": 7680, "folds_left": 8, "allow_fold": True,
+                   "handoffs": 0, "handoffs_failed": 0, "allow_handoff": True, "handoffs_left": 8,
+                   "prices": {}, "cost_used": 40000.0, "cost_left": 60000.0, "step_cost": 4000.0, "models": {},
+                   "sub_max_steps": 12, "sub_max_window": 30720, "sub_max_budget": None}
+
+
+class _Echo(_Summarizer):
+    """A stand-in summarizer that answers with the marked lines of what it is given (a summary that agrees with its
+    source: functions that compare the two see a summary they accept)."""
+
+    def ask(self, user: str, system: str, max_tokens: int) -> tuple[str, int, int, list[dict], int]:
+        text = "\n".join(ln for ln in user.splitlines() if ln.startswith(MARK)) or STUB_SUMMARY
+        return text, 0, 0, [{"reply": text, "problem": ""}], len(user)
+
+
+def synthetic_context(operations: int, answered: int | None = None) -> list[dict[str, Any]]:
+    """A context of the made-up task: the system prompt, the task, ``operations`` operations each with marked lines
+    among filler, the first ``answered`` of them answered (default: all but the last)."""
+    answered = operations - 1 if answered is None else answered
+    out: list[dict[str, Any]] = [
+        {"role": "system", "content": "You carry out the operations you are sent, one at a time."},
+        {"role": "user", "content": f"Each operation holds lines. Keep every line that starts with {MARK} exactly as it is; the rest is filler."}]
+    for i in range(operations):
+        lines = []
+        for j in range(40):
+            lines.append(f"{MARK}{i:03d}-{j:02d} value {(i * 7919 + j * 104729) % 100000:05d}" if j % 8 == 3
+                         else f"filler line {j} of operation {i}: " + "lorem ipsum dolor sit amet " * 3)
+        out.append({"role": "user", "content": "\n".join(lines), "extra": {POLICY.STREAM: {"operation": i}}})
+        if i < answered:
+            out.append({"role": "assistant", "content": f"Operation {i} done."})
+    return out
+
+
+def synthetic(skills: dict[str, Any], tmp: Path, sandboxed: bool) -> tuple[int, int, str]:
+    """(calls of ``handoff`` tried, failed, the first failure). The candidate's ``compact`` and ``handoff`` share one
+    scratch over a context that grows, under a cost limit and without one."""
+    from survival.lh import policy as LH
+
+    tried, failed, first = 0, 0, ""
+    for limited in (True, False):
+        pol = POLICY.Policy(skills, instruction="", run_dir=tmp, summarizer=_Echo(), spawner=_spawner, max_handoffs=8, sandboxed=sandboxed)
+        pol._sample = lambda *a, **k: None
+        base = {**SYNTHETIC_STATE, **({} if limited else {"cost_left": None})}
+        try:
+            for n in (6, 10, 14, 18):
+                messages = synthetic_context(n)
+                shown = POLICY.view(messages)
+                st = {**base, "context": round(min(0.95, CB.count(messages) / base["window"]), 4)}
+                try:                                    # the candidate's compact prepares the scratch; its own faults are not this check's
+                    spent = {"p": 0, "c": 0, "summaries": [], "counts": 0}
+                    pol._run("compact", {"messages": shown, "state": {**st, "step_actions": ["compact"], "scratch": dict(pol.scratch)}}, pol._tools(spent))
+                except POLICY.Failure:
+                    pass
+                tried += 1
+                reason = ""
+                try:
+                    spent = {"p": 0, "c": 0, "summaries": [], "counts": 0, "spawns": 0, "results": []}
+                    out = pol._run("handoff", {"messages": shown, "state": {**st, "step_actions": ["handoff"], "scratch": dict(pol.scratch)}}, pol._tools(spent, shown))
+                    new, reason = LH.check_rewrite(messages, shown, out, spent["summaries"] + spent["results"], int(st["window"]), CB.count)
+                    if not reason and new is not None and not spent["spawns"]:
+                        reason = "no_spawn: the context was rewritten without a sub-agent"
+                except POLICY.Failure as f:
+                    kind = str(f.kind)
+                    reason = (f"{kind}: {f.text}" if kind.startswith(OWN_WORDS) else kind)
+                if reason:
+                    failed += 1
+                    first = first or reason
+        finally:
+            pol.close()
+    return tried, failed, first
 
 
 def figures(sources: dict[str, str], changed: list[str], samples: list[dict[str, list[dict[str, Any]]]]) -> dict[str, int]:

@@ -19,7 +19,10 @@ The loop is e8's (two gates, the spending check, the check of every request to t
   evolver is not asked again;
 - a reply longer than what was reserved for it under a cost limit stops nothing (user decision 2026-12-08): it is
   counted (``long_replies`` of the state) and reported; the evolution stops when a run's real cost is above its
-  cost limit.
+  cost limit;
+- a batch in which more than ``fallback_share`` of the function calls fell back to pi_0 stops nothing (user decision
+  2026-12-10): it is counted (``fallback_batches`` of the state) and reported; the candidate is judged by the gates
+  as any other.
 """
 
 from __future__ import annotations
@@ -302,8 +305,19 @@ class E9(E8.E8):
                     self.state.setdefault("long_replies", []).append({"combination": cid, "task": t, "run": f["run"], "seed": f["seed"], "replies": f["note"]["replies_longer_than_reserved"]})
             self.save()
             above = next((w for w in (cost_above_limit(r) for r in results) if w), "")
+            calls = sum(sum((f["note"]["function_calls"] or {}).values()) for f in figs)
+            back = sum(f["note"]["fell_back_to_baseline"] for f in figs)
+            if calls and back / calls > self.s["fallback_share"]:      # user decision 2026-12-10: recorded, stops nothing
+                self.state.setdefault("fallback_batches", []).append({"combination": cid, "task": t, "fell_back": back, "function_calls": calls})
+                self.save()
             stop = stop or why or above or self.stop_reason(figs, expected=len(todo[t]))
         return stop
+
+    def stop_reason(self, figs: list[dict[str, Any]], expected: int) -> str:
+        """e8's reasons without the one on calls that fell back to pi_0 (the last but one that is looked at; the one
+        after it, on failed handoffs, is already only recorded)."""
+        why = super().stop_reason(figs, expected)
+        return "" if "fell back to pi_0 (more than" in why else why
 
     # ------------------------------------------------------------------ the baseline
     def baseline(self, adopt: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:  # type: ignore[override]

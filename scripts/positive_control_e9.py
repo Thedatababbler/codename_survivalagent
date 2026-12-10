@@ -115,8 +115,8 @@ def main() -> int:
         checks["refused before anything runs: the test level, a test seed (4001), a probe seed (5001), a result of a fixed group in the settings, a selection task named like the spending check, a baseline run of the spending check, a task without its kind, runs to take over"] = refused == 8
 
         # ---------------------------------------------------------------- 2. the gates
-        def gates(name: str, cand: dict) -> dict:
-            e, bb, _ = evolution(name, {**flat("p0", 0.5), **spend, **cand}, [good(60)])
+        def gates(name: str, cand: dict, settings: dict | None = None) -> dict:
+            e, bb, _ = evolution(name, {**flat("p0", 0.5), **spend, **cand}, [good(60)], settings)
             e.baseline()
             r = e.generation()
             r["_batches"] = [(x[0], x[2]) for x in bb if x[0] != "p0" or x[2] == "L3200"]
@@ -207,6 +207,41 @@ def main() -> int:
         checks["the evolver is told the largest length of a function's text (interface description, no advice in it) and the length of each of the parent's five functions (the note)"] = (
             f"at most {AST.MAX_CHARS} characters" in evo_d.interface and f"largest length of a function's text is {AST.MAX_CHARS}" in note_d
             and all(re.search(rf"{n}: \d+", note_d.split("### The length of the current functions")[1]) for n in E9.FUNCTIONS))
+
+        # ---- user decision 2026-12-11: the spending check's allowance on cost; a recorded generation judged again
+        costly = {("g01", "L3200"): {"rewards": [[0.9]], "over": {"cost": {"total": 1_040_000.0, "by_role": {}}}}}
+        r_strict = gates("slack-0", {**up(0.6), **costly})
+        r_slack = gates("slack-5", {**up(0.6), **costly}, {"spend_cost_slack": 0.05})
+        r_far = gates("slack-far", {**up(0.6), ("g01", "L3200"): {"rewards": [[0.9]], "over": {"cost": {"total": 1_060_000.0, "by_role": {}}}}}, {"spend_cost_slack": 0.05})
+        import cb_e9_rejudge as REJ
+        bare = lambda r: json.loads(json.dumps({k: v for k, v in r.items() if not k.startswith("_")}))  # noqa: E731
+        st_r = {"history": [bare(r_strict)], "frontier": ["p0"], "combos": {"g01": {}}}
+        rec_r = REJ.rejudge(st_r, "g01", 0.05, "control")
+        refused_r = 0
+        for st_bad, slack_bad in (({"history": [bare(r_far)], "frontier": ["p0"], "combos": {"g01": {}}}, 0.05),
+                                  ({"history": [bare(r_slack)], "frontier": ["p0", "g01"], "combos": {"g01": {}}}, 0.05)):
+            try:
+                REJ.rejudge(st_bad, "g01", slack_bad, "control")
+            except SystemExit:
+                refused_r += 1
+        checks["user decision 2026-12-11: a candidate whose run of the spending check costs 4% more than the parent's does not pass without the allowance and passes with 5%; 6% more does not pass; a recorded generation is judged again without a run -- the earlier outcome stays in the record, the change is written to the state's interventions, and one that does not pass under the changed rule or was no such case is refused"] = (
+            not r_strict["spending_check"]["passed"] and r_strict["frontier_after"] == ["p0"] and r_slack["spending_check"]["passed"] and r_slack["frontier_after"] == ["p0", "g01"]
+            and not r_far["spending_check"]["passed"] and rec_r["outcome"] == "accepted: on the frontier" and "did not pass the spending check" in rec_r["outcome_before"]
+            and st_r["frontier"] == ["p0", "g01"] and len(st_r["interventions"]) == 1 and rec_r["spending_check"]["passed_before"] is False and refused_r == 2)
+
+        # ---- user decision 2026-12-11: the diagnostic group of the test (g08 whose handoff starts no sub-agent)
+        import subprocess as SP
+        G8, NS = ROOT / "configs" / "cb_skills_e9_g08", ROOT / "configs" / "cb_skills_e9_g08_nospawn"
+        f8, fn = POLICY.functions_of(load_skillset(G8)), POLICY.functions_of(load_skillset(NS))
+        differ = sorted(n for n in f8 if f8[n] != fn[n])
+        lines8, linesn = f8["handoff"].splitlines(), fn["handoff"].splitlines()
+        gone = [ln for ln in lines8 if ln not in linesn]
+        came = [ln for ln in linesn if ln not in lines8]
+        built = SP.run([sys.executable, str(ROOT / "scripts" / "cb_build_e9_nospawn.py"), "--check"], capture_output=True, text=True).returncode == 0
+        notes["g08 without the sub-agent"] = {"functions that differ": differ, "lines gone": gone, "lines new": came}
+        checks["the diagnostic group is g08 with one change: only `handoff` differs, the lines gone are the call of tools.spawn, the checks on its result and the result's place in the new context (6 lines), the new lines hold no call of a tool that g08 does not make (2 lines); the directory is what its script builds; `tools.spawn` is not called"] = (
+            differ == ["handoff"] and len(gone) == 6 and len(came) == 2 and "tools.spawn" not in fn["handoff"] and "tools.spawn" in f8["handoff"] and built
+            and all("tools." not in ln for ln in came))
 
         # ---- the trial run of a rewritten handoff on a made-up context (user decision 2026-12-10)
         from survival import cb_trial as TRIAL

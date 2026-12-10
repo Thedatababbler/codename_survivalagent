@@ -58,7 +58,7 @@ def check(cfg: dict) -> None:
         if not (x["cost_limit"] > 0 and x["max_folds"] > 0 and x["max_handoffs"] > 0 and x["token_cap"] > 0 and x["expect"] > 0 and x["reps"] >= 1 and x["kind"]):
             raise SystemExit(f"{x['id']}: an instance needs its kind, its three limits, a token cap, the expected use and the number of runs")
     names = [g["name"] for g in cfg["groups"]]
-    if len(set(names)) != len(names) or (cfg.get("candidate") and cfg["candidate"] not in names):
+    if len(set(names)) != len(names) or any(c not in names for c in [*(cfg.get("candidates") or []), *([cfg["candidate"]] if cfg.get("candidate") else [])]):
         raise SystemExit("the groups' names differ, and the candidate is one of them")
 
 
@@ -182,8 +182,7 @@ def report(cfg: dict, out: Path) -> dict:
         groups[g] = {"kinds": per_kind, "levels": per_level, "score_mean_over_kinds": round(sum(per_kind[k]["mean"] for k in kinds) / len(kinds), 4) if full else None,
                      "mean_over_instances": round(sum(mean_of(g, i) for i in items) / len(items), 4) if full else None}
     rep: dict = {"groups": groups, "prompt_tokens_used": used(cfg, out), "lost": state(out).get("lost", []), "stopped": state(out).get("stopped", "")}
-    cand = cfg.get("candidate")
-    if cand and cand in res:
+    def against(cand: str) -> dict:
         pairs = {}
         for g in res:
             if g == cand:
@@ -201,7 +200,11 @@ def report(cfg: dict, out: Path) -> dict:
             sa, sb = groups[cand]["score_mean_over_kinds"], groups[g]["score_mean_over_kinds"]
             one["gap_closed"] = {**gap, "score": None if sa is None or sb is None or sb >= 1.0 else round((sa - sb) / (1.0 - sb), 4)}
             pairs[g] = one
-        rep["candidate"], rep["candidate_minus"] = cand, pairs
+        return pairs
+    cands = [c for c in (cfg.get("candidates") or ([cfg["candidate"]] if cfg.get("candidate") else [])) if c in res]
+    if cands:
+        rep["candidate"], rep["candidate_minus"] = cands[0], against(cands[0])
+        rep["candidates_minus"] = {c: against(c) for c in cands}
     scatter = {}
     for g in res:
         sds = []

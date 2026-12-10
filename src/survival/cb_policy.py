@@ -505,7 +505,7 @@ class Policy:
     def __init__(self, skills: Any, *, instruction: str, run_dir: Path, summarizer: Any = None,
                  kept: list[dict[str, float | None]] | None = None, sandboxed: bool = True,
                  open_builtins: bool = False, trace: Path | None = None, spawner: Any = None, max_handoffs: int = 0,
-                 figures: Callable[[Any], dict[str, Any]] | None = None):
+                 figures: Callable[[Any], dict[str, Any]] | None = None, rewrite_without_subagent: bool = False):
         """``spawner``: what runs a sub-agent (``survival.cb_sub.Spawner``); None in a run that does not hand off.
         ``figures(agent)``: the cost figures of the state (``survival.cb_run``); None in a run without a price list."""
         self.pi0_sources = pi0_sources()                 # verified against the lock at the start of every run
@@ -515,6 +515,9 @@ class Policy:
             raise PolicyError("the skill's functions do not pass the syntax check: " + "; ".join(problems[:3]))
         self.pi0 = CHILD.load(self.pi0_sources)
         self.spawner, self.max_handoffs, self.figures = spawner, int(max_handoffs), figures
+        # a diagnostic group only (user decision 2026-12-11): a ``handoff`` that starts no sub-agent may rewrite the
+        # context, and such a rewrite is counted as a handoff. Not a setting of a policy that keeps the rules.
+        self.rewrite_without_subagent = bool(rewrite_without_subagent)
         self.handoffs = self.handoffs_failed = 0
         self.diagnostics: list[dict[str, Any]] = []
         self.observed = [0, 0]                           # tokens of command output before and after ``observe``
@@ -855,7 +858,7 @@ class Policy:
             new, reason = LH.check_rewrite(agent.messages, shown, out, spent["summaries"] + spent["results"], agent.window.window, agent.window.count)
             if reason:
                 raise Failure(reason.split(":")[0], reason)
-            if new is not None and not spent["spawns"]:
+            if new is not None and not spent["spawns"] and not self.rewrite_without_subagent:
                 raise Failure("no_spawn", "the context was rewritten without a sub-agent")
         except Failure as f:
             if f.kind == "cost_limit":                  # the cost limit refused a call of the handoff: written down, not a fall-back
@@ -866,7 +869,7 @@ class Policy:
             new, failed = None, f.kind
         if spent["p"] or spent["c"]:
             agent.ledger.charge(spent["p"], spent["c"], quota_id=agent.quota_id, what="compression")
-        if spent["spawns"]:                             # a handoff is counted only when a sub-agent was started
+        if spent["spawns"] or (self.rewrite_without_subagent and new is not None):   # counted only when a sub-agent was started (the diagnostic group: also a rewrite)
             self.handoffs += 1
             n_failed = sum(1 for r in spent["results"] if LH_FAILED in r) + (spent["spawns"] - len(spent["results"]))
             self.handoffs_failed += n_failed or (1 if new is None else 0)   # 2026-12-04: one that left the context as it was failed

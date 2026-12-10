@@ -312,6 +312,24 @@ def main() -> int:
         checks["a sub-agent cannot run over: its reply is cut at what was reserved for it (the cuts are counted in the record), and summaries and sub-agents are booked at their real cost on the same limit"] = (
             kw_["subagent_replies_cut"] >= 1 and len({x.get("output_tokens") for x in subs}) == 1 and wordy["cost"]["total"] <= kw_["cost_limit"]
             and half["constraints"]["overruns"] == 0 and abs(k["budget_booked"] - half["cost"]["total"]) < 1e-6)
+
+        # ---- 2026-12-11: the diagnostic setting -- a handoff that starts no sub-agent may rewrite and is counted; off by default
+        ns = work / "skills-nospawn"
+        shutil.copytree(ROOT / "configs" / "cb_skills_handoff_only", ns)
+        cut_fn = ("def handoff(messages, state, tools):\n    keep = [i for i, m in enumerate(messages) if i >= 2 and (m['pending'] or m['fixed'])]\n"
+                  "    cut = keep[0] if keep else len(messages) - 1\n    if cut <= 3:\n        return messages\n"
+                  "    first = messages[2]['content'].splitlines()[:1]\n"
+                  "    return messages[:2] + [{'summary': True, 'content': '\\n'.join(first)}] + messages[cut:]\n")
+        for doc, text in EVO.splice(load_skillset(ns).texts(), {"handoff": cut_fn}).items():
+            (ns / doc / "SKILL.md").write_text(text, encoding="utf-8")
+        strict = run("ns-strict", str(ns), handoff=True, allow_fold=False, max_handoffs=3)
+        loose = run("ns-loose", str(ns), handoff=True, allow_fold=False, max_handoffs=3, rewrite_without_subagent=True)
+        notes["rewrite without a sub-agent"] = {"strict": [strict["handoff"]["handoffs"], strict["policy"]["fallback_reasons"]],
+                                                "diagnostic": [loose["handoff"]["handoffs"], loose["policy"]["fallback_reasons"], loose["_sub_calls"], loose["constraints"].get("rewrite_without_subagent")]}
+        checks["a handoff that rewrites the context without a sub-agent: by default every such call falls back and none is counted; under the diagnostic setting (2026-12-11) the rewrite stands, it is counted as a handoff and held to the handoff limit, no sub-agent is started, and the run's record says the setting was on"] = (
+            strict["handoff"]["handoffs"] == 0 and strict["policy"]["fallback_reasons"].get("handoff: no_spawn", 0) >= 1 and "rewrite_without_subagent" not in strict["constraints"]
+            and 1 <= loose["handoff"]["handoffs"] <= 3 and not loose["policy"]["fallback_reasons"].get("handoff: no_spawn") and loose["_sub_calls"] == 0
+            and loose["handoff"]["handoffs_failed"] == 0 and loose["constraints"].get("rewrite_without_subagent") is True and graded(loose))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k_, v in checks.items():

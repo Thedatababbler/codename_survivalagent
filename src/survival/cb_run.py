@@ -78,6 +78,7 @@ class RunConfig:
     max_folds: int = 0                   # compactions of the run (0: the pool ``compressions``)
     allow_fold: bool = True              # False: no compaction at all, the program's own included
     allow_handoff: bool = True           # False in a run with ``handoff``: the unified interface without sub-agents
+    rewrite_without_subagent: bool = False  # diagnostic only (2026-12-11): a handoff that starts no sub-agent may rewrite, and is counted
     output_grant: int = 0                # what is reserved for the reply of an executor call (the program's own count); 0: the
                                          # task's figure in configs/contextbench.yaml (`output_grant`, measured per task)
 
@@ -453,7 +454,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
         return sub_client.ledger.total()
     policy = (POLICY.Policy(skills, instruction=instruction, run_dir=run_dir, summarizer=summarizer, kept=skept, spawner=spawner,
                             max_handoffs=(cfg.max_handoffs or int(handoff_settings().get("max_handoffs") or 0)) if (cfg.handoff and cfg.allow_handoff) else 0,
-                            figures=figures if prices is not None else None)
+                            figures=figures if prices is not None else None,
+                            rewrite_without_subagent=bool(cfg.rewrite_without_subagent and cfg.handoff and cfg.allow_handoff))
               if skills is not None else None)
     agent = StreamAgent(agent_model(), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
                         memory_file=has_memory_file(family, arm), policy=policy,
@@ -540,6 +542,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                   "allow_fold": cfg.allow_fold, "max_folds": folds, "folds": led["compressions"],
                   "allow_handoff": bool(cfg.handoff and cfg.allow_handoff), "max_handoffs": policy.max_handoffs if policy is not None else 0,
                   "handoffs": policy.handoffs if policy is not None else 0,
+                  **({"rewrite_without_subagent": True} if cfg.rewrite_without_subagent else {}),
                   "refused": [] if policy is None else [d for d in policy.diagnostics],
                   "truncations": rec["truncations"], **limited, "executor_overruns": agent.overruns, "executor_overrun_units": agent.overrun_units,
                   # 2026-12-05: what was reserved for an executor reply; a sub-agent's reply is cut at what was reserved for it

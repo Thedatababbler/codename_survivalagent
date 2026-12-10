@@ -51,7 +51,8 @@ from survival.skills import load_skillset
 FUNCTIONS = E7.FUNCTIONS
 DOCS = E7.DOCS
 SPEND = "T3"                            # the task of the spending check keeps the name it had in e8
-SETTINGS: dict[str, Any] = {**E8.SETTINGS, "gate_margin": 0.03, "task_drop": 0.05, "max_tokens": 120_000_000, "side_by_side": 2, "invalid_patience": 3}
+SETTINGS: dict[str, Any] = {**E8.SETTINGS, "gate_margin": 0.03, "task_drop": 0.05, "max_tokens": 120_000_000, "side_by_side": 2, "invalid_patience": 3,
+                            "spend_cost_slack": 0.0}      # user decision 2026-12-11 (after g08): 0.05 in e9's settings -- a cost up to 5% above the parent's passes
 EVOLUTION_SEEDS = range(1001, 1005)
 RUN_ROOT: list[Path] = []               # where the runs' directories are (<root>/<round>/<run>); set by the driver
 
@@ -494,8 +495,9 @@ class E9(E8.E8):
         if stop and not (mine and base):
             combo["status"] = "stopped in the spending check"
             return stop
-        ok = bool(mine and base and mine["score"] >= base["score"] - self.s["spend_drop"] - 1e-12 and mine["cost"] <= base["cost"])
-        rec["spending_check"] = {"candidate": mine, "parent": base, "score_may_drop_by": self.s["spend_drop"], "passed": ok}
+        ok = bool(mine and base and mine["score"] >= base["score"] - self.s["spend_drop"] - 1e-12
+                  and mine["cost"] <= base["cost"] * (1 + self.s["spend_cost_slack"]))
+        rec["spending_check"] = {"candidate": mine, "parent": base, "score_may_drop_by": self.s["spend_drop"], "cost_may_exceed_by": self.s["spend_cost_slack"], "passed": ok}
         rec["by_task"] = self.by_task(cid)
         rec["totals"] = self.totals(cid)
         if not ok:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -178,6 +179,34 @@ def main() -> int:
         checks["user decision 2026-12-10: a batch in which more than 20% of the function calls fell back to pi_0 stops nothing -- it is counted per batch (40 of 120 calls, twice) and the candidate goes through the gates as any other"] = (
             r_f["gate1"]["passed"] and r_f["gate2"]["accepted"] and evo_f.state["stopped"] == "" and len(evo_f.state["fallback_batches"]) == 2
             and all(x == {"combination": "g01", "task": LEVELS["t100"], "fell_back": 40, "function_calls": 120} for x in evo_f.state["fallback_batches"]))
+
+        # ---- warnings of denied attempts, dropped proposals, the lengths (user decision 2026-12-10, second)
+        den = {"event": "read_denied", "level": "WARNING", "role": "executor", "target": "/tmp", "command": "cat > /tmp/x"}
+        outs = {}
+        for nm, over in (("denied", {"warning": 1, "breach_events": [den]}), ("other", {"warning": 1, "breach_events": [{**den, "event": "read_outside"}]}),
+                         ("unread", {"warning": 1}), ("crit", {"warning": 1, "critical": 1, "breach_events": [den, {**den, "level": "CRITICAL"}]}),
+                         ("void", {"warning": 1, "void": True, "breach_events": [den]})):
+            ev, _, _ = evolution("warn-" + nm, {**flat("p0", 0.5), **up(0.6), **spend, ("g01", "t100"): {"rewards": [[0.6, 0.6]] * 2, "over": over}}, [good(60)])
+            ev.baseline()
+            rr = ev.generation()
+            outs[nm] = (ev.state["stopped"], ev.state.get("warnings") or [], rr.get("outcome"))
+        notes["warnings"] = {k: (v[0], len(v[1])) for k, v in outs.items()}
+        checks["user decision 2026-12-10: a run whose breach log holds only WARNINGs of attempts that were denied stops nothing -- it is recorded per run with the event and its target and the candidate goes through the gates; a WARNING of another kind, a log that cannot be read, a CRITICAL and a void run stop the evolution"] = (
+            outs["denied"][0] == "" and len(outs["denied"][1]) == 4 and outs["denied"][2] == "accepted: on the frontier"
+            and outs["denied"][1][0]["events"] == [{"event": "read_denied", "role": "executor", "target": "/tmp"}]
+            and all("breach warnings" in outs[k][0] and not outs[k][1] for k in ("other", "unread", "crit")) and outs["void"][0] and not outs["void"][1])
+        junk = "no blocks here"
+        evo_d, _, _ = evolution("dropped", flat("p0", 0.5), [junk, junk, good(60), junk, junk, junk, junk, junk, junk, good(61)])
+        evo_d.baseline()
+        res_d = evo_d.run()
+        notes["dropped"] = {"stopped": res_d["stopped"], "generations": res_d["generations"], "no_change": evo_d.state["no_change"]}
+        checks["a generation whose proposal was dropped is not counted among those that left the frontier as it was (one dropped, one eliminated: the count is 1); three dropped in a row stop the evolution"] = (
+            res_d["generations"] == 5 and "3 generations in a row were dropped" in res_d["stopped"] and evo_d.state["no_change"] == 1)
+        from survival import policy_ast as AST
+        note_d = evo_d.note_of("p0")
+        checks["the evolver is told the largest length of a function's text (interface description, no advice in it) and the length of each of the parent's five functions (the note)"] = (
+            f"at most {AST.MAX_CHARS} characters" in evo_d.interface and f"largest length of a function's text is {AST.MAX_CHARS}" in note_d
+            and all(re.search(rf"{n}: \d+", note_d.split("### The length of the current functions")[1]) for n in E9.FUNCTIONS))
 
         # ---- the trial run of a rewritten handoff on a made-up context (user decision 2026-12-10)
         from survival import cb_trial as TRIAL

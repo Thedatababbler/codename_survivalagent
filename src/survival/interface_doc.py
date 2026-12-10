@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from survival.policy_ast import MAX_CHARS
+
 SETTINGS = ("stream", "chain")      # the ContextBench setting; the local stack (questions, a chain of them)
 
 # a sentence that tells the reader what is wise: a word of advice in a sentence that names one of the actions
@@ -153,4 +155,6 @@ Figures and flags only; nothing of the task. Besides the figures of the context:
 ## What is checked
 
 Every return value is checked. A time-out, an error, a wrong type or a broken rule makes that one call fall back to
-the baseline's function of the same name (for `handoff`: to no handoff) and is counted with its reason."""
+the baseline's function of the same name (for `handoff`: to no handoff) and is counted with its reason.
+
+The text of a function is at most {MAX_CHARS} characters; a longer one is not accepted."""

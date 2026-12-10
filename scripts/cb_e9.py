@@ -23,6 +23,7 @@ from survival import cb_e9 as E9  # noqa: E402
 PARENT = ROOT / "configs" / "cb_skills_e8_g02"         # e8's frontier (a copy of e8's combos/g02)
 CONFIG = ROOT / "configs" / "cb_evolution_e9.json"
 RESUME = [""]
+E9.RUN_ROOT[:] = [DRIVER.RUN.OUT]                      # where a run's breach log is read (WARNINGs of denied attempts only are recorded)
 
 
 def globbed(patterns: list[str], what: str) -> list[Path]:

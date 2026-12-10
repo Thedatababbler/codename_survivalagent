@@ -22,7 +22,14 @@ The loop is e8's (two gates, the spending check, the check of every request to t
   cost limit;
 - a batch in which more than ``fallback_share`` of the function calls fell back to pi_0 stops nothing (user decision
   2026-12-10): it is counted (``fallback_batches`` of the state) and reported; the candidate is judged by the gates
-  as any other.
+  as any other;
+- user decision 2026-12-10 (second): a run whose breach log holds WARNINGs only, every one of them an attempt that was
+  denied (the event's name ends in ``_denied``), stops nothing: it is counted (``warnings`` of the state, with the
+  event and its target) and reported. A CRITICAL, a void run, a WARNING of another kind or a log that cannot be read
+  stop the evolution as before. A generation whose proposal was dropped as not valid is not counted among the
+  generations that left the frontier as it was; ``invalid_patience`` of them in a row stop the evolution;
+- the evolver is told the largest length of a function's text (interface description) and the lengths of the
+  parent's functions (the note).
 """
 
 from __future__ import annotations
@@ -38,13 +45,32 @@ from survival import cb_e6 as E6
 from survival import cb_e7 as E7
 from survival import cb_e8 as E8
 from survival import cb_evolve as EVO
+from survival import policy_ast as AST
 from survival.skills import load_skillset
 
 FUNCTIONS = E7.FUNCTIONS
 DOCS = E7.DOCS
 SPEND = "T3"                            # the task of the spending check keeps the name it had in e8
-SETTINGS: dict[str, Any] = {**E8.SETTINGS, "gate_margin": 0.03, "task_drop": 0.05, "max_tokens": 120_000_000, "side_by_side": 2}
+SETTINGS: dict[str, Any] = {**E8.SETTINGS, "gate_margin": 0.03, "task_drop": 0.05, "max_tokens": 120_000_000, "side_by_side": 2, "invalid_patience": 3}
 EVOLUTION_SEEDS = range(1001, 1005)
+RUN_ROOT: list[Path] = []               # where the runs' directories are (<root>/<round>/<run>); set by the driver
+
+
+def denied_only(r: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The WARNING events of a run when its breach log holds nothing but attempts that were denied; None when it
+    holds anything else, or cannot be read (then nothing is verified and the run stops the evolution)."""
+    ev = r.get("breach_events")
+    if ev is None:
+        try:
+            log = RUN_ROOT[0] / r["round"] / r["run"] / "sandbox_breach.log"
+            ev = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except (IndexError, KeyError, OSError, ValueError):
+            return None
+    if len(ev) != int(r.get("warning") or 0) or not ev:
+        return None
+    if any(e.get("level") != "WARNING" or not str(e.get("event", "")).endswith("_denied") for e in ev):
+        return None
+    return [{"event": e["event"], "role": e.get("role"), "target": e.get("target")} for e in ev]
 
 
 def cost_above_limit(r: dict[str, Any]) -> str:
@@ -305,6 +331,12 @@ class E9(E8.E8):
                     self.state.setdefault("long_replies", []).append({"combination": cid, "task": t, "run": f["run"], "seed": f["seed"], "replies": f["note"]["replies_longer_than_reserved"]})
             self.save()
             above = next((w for w in (cost_above_limit(r) for r in results) if w), "")
+            for r, f in zip(results, figs):                 # user decision 2026-12-10: WARNINGs of denied attempts only are counted and reported
+                ev = denied_only(r) if f["warning"] and not f["critical"] and not f["void"] else None
+                if ev:
+                    self.state.setdefault("warnings", []).append({"combination": cid, "task": t, "run": f["run"], "seed": f["seed"], "events": ev})
+                    f["warning_recorded"] = f["warning"]
+                    self.save()
             calls = sum(sum((f["note"]["function_calls"] or {}).values()) for f in figs)
             back = sum(f["note"]["fell_back_to_baseline"] for f in figs)
             if calls and back / calls > self.s["fallback_share"]:      # user decision 2026-12-10: recorded, stops nothing
@@ -316,7 +348,8 @@ class E9(E8.E8):
     def stop_reason(self, figs: list[dict[str, Any]], expected: int) -> str:
         """e8's reasons without the one on calls that fell back to pi_0 (the last but one that is looked at; the one
         after it, on failed handoffs, is already only recorded)."""
-        why = super().stop_reason(figs, expected)
+        seen = [{**f, "warning": 0} if f.get("warning_recorded") and not f["critical"] and not f["void"] else f for f in figs]
+        why = super().stop_reason(seen, expected)
         return "" if "fell back to pi_0 (more than" in why else why
 
     # ------------------------------------------------------------------ the baseline
@@ -343,6 +376,9 @@ class E9(E8.E8):
             note += ("\n\n### The evolution before this one\nIts last accepted combination is the first parent here. It had the selection tasks T1 and T2 only "
                      f"(with a larger margin at its gates) and the same {SPEND}. Its proposals, in order, and what became of them:\n```json\n"
                      + json.dumps(self.state["earlier"], indent=1) + "\n```")
+        cur = EVO.current_functions({d: (self.skills_dir(parent) / d / "SKILL.md").read_text(encoding="utf-8") for d in DOCS}, FUNCTIONS)
+        note += (f"\n\n### The length of the current functions\nIn characters (the largest length of a function's text is {AST.MAX_CHARS}): "
+                 + "; ".join(f"{n}: {len(cur[n])}" for n in FUNCTIONS) + ".")
         return note
 
     def generation(self) -> dict[str, Any]:
@@ -397,12 +433,17 @@ class E9(E8.E8):
             (gdir / "generation.json").write_text(json.dumps({**rec, "stopped": stop}, indent=1), encoding="utf-8")
             return {**rec, "stopped": stop}
         st.pop("pending", None)
-        st["no_change"] = 0 if st["frontier"] != rec["frontier_before"] else st["no_change"] + 1
+        invalid = str(rec.get("outcome", "")).startswith("dropped:")
+        st["invalid_in_a_row"] = st.get("invalid_in_a_row", 0) + 1 if invalid else 0
+        if not invalid:                                     # user decision 2026-12-10: a dropped proposal is not a generation that left the frontier as it was
+            st["no_change"] = 0 if st["frontier"] != rec["frontier_before"] else st["no_change"] + 1
         rec["frontier_after"] = list(st["frontier"])
         rec["tokens_used_so_far"] = self.used_tokens()
         st["history"].append(rec)
         if st["no_change"] >= s["patience"]:
             stop = f"{s['patience']} generations in a row left the frontier as it was"
+        elif st["invalid_in_a_row"] >= s["invalid_patience"]:
+            stop = f"{s['invalid_patience']} generations in a row were dropped: their proposals were not valid"
         st["stopped"] = stop
         self.save()
         (gdir / "generation.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")

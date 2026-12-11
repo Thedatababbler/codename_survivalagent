@@ -1,5 +1,5 @@
 {
- "_comment": "The test after e9 (user decision 2026-12-07; docs/CONTEXTBENCH.md section 34). Frozen on 2026-12-07 before e9 began; nothing is added or taken away afterwards. Run once; no evolution after it. Thirty instances with seeds from 4001, which no evolution, calibration or probe has used: needle_retention K8-C60 (a level never run under a cost limit and never used by an evolution) ten, K6-C36 five, K8-C48 five, sudoku_sketchpad t100 ten. Six fixed instances (the lowest seeds: two of K8-C60, one of K6-C36, one of K8-C48, two of t100) are run three times by every group, for the scatter between runs. K8-C60's limits are extrapolated linearly in the number of operations from the two levels that have them (36 and 48 operations): C(60) = 268,793 + (268,793 - 154,999) = 382,587, cost limit 0.5 x C = 191,294; F(60) = 19 + (19 - 9.5) = 28.5, fold limit ceil(F / 2) = 15; handoff limit 60 / 2 = 30. No test seed was used for it. `e9` is e9's final frontier, copied to configs/cb_skills_e9_final when e9 has ended and before the test starts. Groups changed on 2026-12-11 by the user before any test run (docs/survival_local_handoff.md section 21): pi0, none, both, g05 (e9's version that only folds), g08 (the main candidate; on the frontier after the spending check was re-judged with a 5% allowance on cost), and the diagnostic group g08_nospawn (g08 whose handoff calls no sub-agent; run with the check on rewrites without a sub-agent lifted for this group only -- not a policy that keeps the rules). fold_only does not take part. The instances are unchanged. Cap 240M.",
+ "_comment": "The test after e9 (user decision 2026-12-07; docs/CONTEXTBENCH.md section 34). Frozen on 2026-12-07 before e9 began; nothing is added or taken away afterwards. Run once; no evolution after it. Thirty instances with seeds from 4001, which no evolution, calibration or probe has used: needle_retention K8-C60 (a level never run under a cost limit and never used by an evolution) ten, K6-C36 five, K8-C48 five, sudoku_sketchpad t100 ten. Six fixed instances (the lowest seeds: two of K8-C60, one of K6-C36, one of K8-C48, two of t100) are run three times by every group, for the scatter between runs. K8-C60's limits are extrapolated linearly in the number of operations from the two levels that have them (36 and 48 operations): C(60) = 268,793 + (268,793 - 154,999) = 382,587, cost limit 0.5 x C = 191,294; F(60) = 19 + (19 - 9.5) = 28.5, fold limit ceil(F / 2) = 15; handoff limit 60 / 2 = 30. No test seed was used for it. `e9` is e9's final frontier, copied to configs/cb_skills_e9_final when e9 has ended and before the test starts. Groups changed on 2026-12-11 by the user before any test run (docs/survival_local_handoff.md section 21): pi0, none, both, g05 (e9's version that only folds), g08 (the main candidate; on the frontier after the spending check was re-judged with a 5% allowance on cost), and the diagnostic group g08_nospawn (g08 whose handoff calls no sub-agent; run with the check on rewrites without a sub-agent lifted for this group only -- not a policy that keeps the rules). fold_only does not take part. The instances are unchanged. Cap 240M. Changed on 2026-12-11 by the user while the test was stopped, after 27 runs with a result (docs/survival_local_handoff.md section 22): two runs side by side instead of four; the groups take turns (interleave); the service is watched (more than 60 failed tries in each of two hours in a row, or 3 calls given up after every try: paused, a probe every 30 minutes, the user is told after 6 hours). Groups, instances, limits and the cap are unchanged.",
  "test": true,
  "groups": [
   {
@@ -473,7 +473,7 @@
   }
  ],
  "max_tokens": 240000000,
- "parallel": 4,
+ "parallel": 2,
  "models": {
   "executor": "gpt-5.6-luna",
   "summary": "gpt-5.6-luna"
@@ -481,5 +481,12 @@
  "candidates": [
   "g08",
   "g05"
- ]
+ ],
+ "interleave": true,
+ "service_watch": {
+  "per_hour": 60,
+  "gave_up": 3,
+  "probe_minutes": 30,
+  "report_after_hours": 6
+ }
 }

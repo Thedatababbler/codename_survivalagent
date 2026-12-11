@@ -71,6 +71,8 @@ def main() -> int:
     ap.add_argument("--no-handoff", action="store_true", help="with --handoff: the unified interface without sub-agents")
     ap.add_argument("--diagnostic-rewrite-without-subagent", action="store_true",
                     help="a diagnostic group only: a handoff that starts no sub-agent may rewrite the context and is counted as a handoff")
+    ap.add_argument("--lost-goes-on", action="store_true",
+                    help="with --parallel: a run that ended without a result is reported (LOST) and the other runs of the batch are still made")
     ap.add_argument("--rep-offset", type=int, default=0, help=argparse.SUPPRESS)
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -177,6 +179,9 @@ def parallel(a, jobs) -> int:
                 above = cost_above_limit(mine[-1])
                 if above and a.cost_limit:
                     stop = stop or above
+            elif a.lost_goes_on:                        # 2026-12-11: the caller counts what it used from its ledger and makes it again
+                print(f"LOST: {fam}:{lv}:{seed} rep {rep} ended without a result (exit code {code}); see {job['log'].name}", flush=True)
+                continue
             else:                                       # no figures: its whole cap counts as used
                 used += job["cap"]
                 stop = stop or f"{fam}:{lv} rep {rep} ended without a result (exit code {code}); see {job['log'].name}"
@@ -190,7 +195,8 @@ def parallel(a, jobs) -> int:
                     stop = f"batch cap reached ({used} of {a.batch_tokens})"
                 break
             fam, lv, seed, rep = queue.pop(0)
-            log = (rdir / "logs" / f"{len(jobs) - len(queue):02d}-{fam}-{lv}-rep{rep}.log").open("w", encoding="utf-8")
+            # the seed and the time in the name (2026-12-11): a later batch of the round no longer writes over an earlier log
+            log = (rdir / "logs" / f"{len(jobs) - len(queue):02d}-{fam}-{lv}-{seed}-rep{rep}-{time.strftime('%m%dT%H%M%S', time.gmtime())}.log").open("w", encoding="utf-8")
             cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--round", a.round, "--arm", a.arm,
                    "--run", f"{fam}:{lv}:{seed}", "--tokens", str(cap), "--seconds", str(a.seconds), "--skills", a.skills,
                    "--skills-id", a.skills_id, "--rep-offset", str(rep), *(["--handoff"] if a.handoff else []),

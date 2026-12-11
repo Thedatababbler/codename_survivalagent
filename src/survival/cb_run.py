@@ -32,6 +32,7 @@ from orchestra.sandbox import policy as SB
 from survival import cb as CB
 from survival import cb_policy as POLICY
 from survival import memory as MEM
+from survival import service as SERVICE
 from survival.agents import WriteToken
 from survival.cb_agent import ARMS, MEMORY_TEMPLATE, StreamAgent, StreamEnvironmentMixin
 from survival.ledger import Limits, RoundLedger
@@ -352,6 +353,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     run_id = "r" + uuid.uuid4().hex[:12]
     run_dir = (Path(out_root) / round_id / run_id).resolve()
     run_dir.mkdir(parents=True)
+    SERVICE.log_to(run_dir / SERVICE.FILE)                # the failed tries of a model call the service did not answer
     with (run_dir.parent / "index.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"run": run_id, "family": family, "level": level, "seed": int(seed), "arm": arm,
                              "skills": skills_id, "rep": rep}) + "\n")
@@ -403,7 +405,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                     limited["summaries_refused"] += 1
                     raise POLICY.Failure("cost_limit", "the run's cost limit does not hold this summary call")
             try:
-                text, p, c = plain(msgs, **kw)
+                text, p, c = SERVICE.call("summary", plain, msgs, **kw)   # made again when the service did not answer (2026-12-11)
             except BaseException:
                 if budget is not None:
                     budget.settle(held, n_in * pi)
@@ -428,7 +430,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
         hs = handoff_settings()
         if sub_client is None:
             sub_client = Client(Ledger(run_dir / "sub_ledger.jsonl"), overrides={"subagent": dict(hs.get("subagent") or {})},
-                                prices=prices, sub_models=dict(hs.get("subagent_models") or {}))
+                                prices=prices, sub_models=dict(hs.get("subagent_models") or {}),
+                                service=SERVICE)
 
         def charge(n_in: int, n_out: int) -> None:
             ledger.charge(n_in, n_out, what="subagent")
@@ -457,7 +460,7 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
                             figures=figures if prices is not None else None,
                             rewrite_without_subagent=bool(cfg.rewrite_without_subagent and cfg.handoff and cfg.allow_handoff))
               if skills is not None else None)
-    agent = StreamAgent(agent_model(), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
+    agent = StreamAgent(SERVICE.wrap_model(agent_model(), "executor"), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
                         memory_file=has_memory_file(family, arm), policy=policy,
                         name="executor", ws=ws, token=token, summarizer=summarizer,
                         system_template="{{system_text}}", instance_template="{{task}}", context_window=CB.usable(),

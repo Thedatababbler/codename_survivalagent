@@ -186,7 +186,7 @@ class Client:
     def __init__(self, ledger: Ledger, *, roles: dict[str, Role] | None = None, transports: dict[str, Transport] | None = None,
                  overrides: dict[str, dict[str, Any]] | None = None, tokenizer_root: Path | None = None,
                  sleep: Callable[[float], None] = time.sleep, prices: COST.Prices | None = None,
-                 sub_models: dict[str, dict[str, Any]] | None = None):
+                 sub_models: dict[str, dict[str, Any]] | None = None, service: Any = None):
         self.ledger, self.sleep = ledger, sleep
         self.prices = prices if prices is not None else COST.load()
         self.sub_models = subagent_models() if sub_models is None else {k: dict(v) for k, v in sub_models.items()}
@@ -196,6 +196,11 @@ class Client:
         self._tok_root = tokenizer_root
         call = dict(SITE.get("model.call"))
         self.retries, self.backoff, self.timeout = int(call["retries"]), [float(x) for x in call["backoff_seconds"]], float(call["timeout_seconds"])
+        # ``service`` (survival.service; ContextBench runs, 2026-12-11): the one rule of all model calls of a run --
+        # which errors are tried again, how often, how long between; every failed try is noted. None: as it was.
+        self.service = service
+        if service is not None:
+            self.retries, self.backoff = len(service.WAITS), [float(x) for x in service.WAITS]
         self.n_calls = 0
         self.tokens_used = 0                 # input + output tokens of every call made through this client
 
@@ -260,6 +265,10 @@ class Client:
                 break
             except (urllib.error.URLError, OSError, ValueError, KeyError, TimeoutError) as e:      # transport or a broken body
                 last = f"{type(e).__name__}: {str(e)[:160]}"
+                if self.service is not None:
+                    if not self.service.transient(e):   # not the service's absence: not tried again
+                        break
+                    self.service.note(name.partition(":")[0], e, attempts, i == self.retries)
                 if i < self.retries:
                     self.sleep(self.backoff[min(i, len(self.backoff) - 1)])
         base = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **r.public(), "role": name.partition(":")[0],

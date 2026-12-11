@@ -105,15 +105,72 @@ def plan(cfg: dict, out: Path | None = None) -> list[dict]:
     for f in cfg.get("first") or []:
         add(groups[f["group"]], [by_id[i] for i in f["items"]], 1, "first: to set the expected use against the real one")
     for rnd in range(1, max(x["reps"] for x in cfg["items"]) + 1):
+        if cfg.get("interleave"):
+            # 2026-12-11 (user): the groups take turns, so that a change of the service's state does not fall on one
+            # group. The instances of a level are cut into fixed chunks (as many as run side by side); the chunks of
+            # the levels take turns; every group runs a chunk before the next chunk begins, and the group that goes
+            # first moves on by one with every chunk.
+            n = max(2, int(cfg["parallel"]))
+            per: dict[str, list[list[dict]]] = {}
+            for x in cfg["items"]:
+                if x["reps"] >= rnd:
+                    cs = per.setdefault(x["level"], [])
+                    if not cs or len(cs[-1]) >= n:
+                        cs.append([])
+                    cs[-1].append(x)
+            chunks = [cs[i] for i in range(max((len(cs) for cs in per.values()), default=0)) for cs in per.values() if i < len(cs)]
+            gs = list(cfg["groups"])
+            for ci, chunk in enumerate(chunks):
+                for g in gs[ci % len(gs):] + gs[:ci % len(gs)]:
+                    add(g, chunk, rnd, f"round {rnd}")
+            continue
         for g in cfg["groups"]:
             add(g, cfg["items"], rnd, f"round {rnd}")
     return out_list
 
 
+def lost_runs(cfg: dict, out: Path) -> list[dict]:
+    """The runs of the set that were started and have no result (2026-12-11: counted by what they really used, from
+    their own ledger; before, by the expected use). Not to be called while a batch is running."""
+    from survival import cb_run as RUN
+    from survival import service as SERVICE
+
+    rows = []
+    for g in cfg["groups"]:
+        for lv in sorted({x["level"] for x in cfg["items"]}):
+            d = RUN.OUT / round_of(out, g["name"], lv)
+            if not (d / "index.jsonl").is_file():
+                continue
+            got = {ln["run"] for ln in lines_of(out, g["name"], lv)}
+            for row in (json.loads(x) for x in (d / "index.jsonl").read_text().splitlines()):
+                if row["run"] in got:
+                    continue
+                led = d / row["run"] / "ledger.json"
+                real = int(json.loads(led.read_text())["state"]["used"]) if led.is_file() else 0
+                sv = SERVICE.read(d / row["run"])
+                rows.append({"group": g["name"], "item": f"{lv}-{row['seed']}", "run": row["run"], "tokens_counted": real,
+                             "service_retries": sv["retries"], "service_gave_up": sv["gave_up"]})
+    return rows
+
+
+def service_rows(cfg: dict, out: Path) -> list[dict]:
+    """Every failed try of a model call in the set's runs (with and without a result): time, role, group, run."""
+    from survival import cb_run as RUN
+    from survival import service as SERVICE
+
+    rows = []
+    for g in cfg["groups"]:
+        for lv in sorted({x["level"] for x in cfg["items"]}):
+            d = RUN.OUT / round_of(out, g["name"], lv)
+            for f in sorted(d.glob(f"*/{SERVICE.FILE}")):
+                rows += [{**r, "group": g["name"], "level": lv, "run": f.parent.name} for r in SERVICE.read(f.parent)["rows"]]
+    return rows
+
+
 def used(cfg: dict, out: Path) -> int:
     st = state(out)
     got = sum(ln["prompt_tokens"] for g in cfg["groups"] for lv in {x["level"] for x in cfg["items"]} for ln in lines_of(out, g["name"], lv))
-    return int(cfg.get("used_before", 0)) + got + sum(int(x["tokens_counted"]) for x in st.get("lost", []))
+    return int(cfg.get("used_before", 0)) + got + sum(int(x["tokens_counted"]) for x in lost_runs(cfg, out)) + int(st.get("probe_tokens", 0))
 
 
 def state(out: Path) -> dict:
@@ -181,7 +238,27 @@ def report(cfg: dict, out: Path) -> dict:
         full = all(per_kind[k] is not None for k in kinds)
         groups[g] = {"kinds": per_kind, "levels": per_level, "score_mean_over_kinds": round(sum(per_kind[k]["mean"] for k in kinds) / len(kinds), 4) if full else None,
                      "mean_over_instances": round(sum(mean_of(g, i) for i in items) / len(items), 4) if full else None}
-    rep: dict = {"groups": groups, "prompt_tokens_used": used(cfg, out), "lost": state(out).get("lost", []), "stopped": state(out).get("stopped", "")}
+    rep: dict = {"groups": groups, "prompt_tokens_used": used(cfg, out), "lost": lost_runs(cfg, out), "stopped": state(out).get("stopped", "")}
+    # the failed tries of model calls (2026-12-11): per group, and per hour (UTC)
+    sv = service_rows(cfg, out)
+    with_result = {r["run"] for per in res.values() for rs in per.values() for r in rs}
+    rep["service"] = {"groups": {}, "by_hour": {}, "pauses": state(out).get("pauses", []), "probe_tokens": state(out).get("probe_tokens", 0)}
+    for g in res:
+        mine = [r for r in sv if r["group"] == g]
+        by_role: dict[str, int] = {}
+        for r in mine:
+            by_role[r["role"]] = by_role.get(r["role"], 0) + 1
+        per_run: dict[str, int] = {}
+        for r in mine:
+            if r["run"] in with_result:
+                per_run[r["run"]] = per_run.get(r["run"], 0) + 1
+        rep["service"]["groups"][g] = {"retries": len(mine), "by_role": by_role, "calls_given_up": sum(1 for r in mine if r["gave_up"]),
+                                       "runs_with_result": sum(len(rs) for rs in res[g].values()), "runs_with_result_that_retried": len(per_run),
+                                       "retries_in_runs_with_result": sum(per_run.values()), "most_in_one_run": max(per_run.values(), default=0),
+                                       "runs_without_result": sum(1 for x in rep["lost"] if x["group"] == g)}
+    for r in sv:
+        h = str(r["at"])[:13]
+        rep["service"]["by_hour"][h] = rep["service"]["by_hour"].get(h, 0) + 1
     def against(cand: str) -> dict:
         pairs = {}
         for g in res:
@@ -229,6 +306,9 @@ def main() -> int:
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--only-first", action="store_true", help="stop after the batches of `first`")
     ap.add_argument("--move-commit", action="store_true")
+    ap.add_argument("--move-commit-run-code", default="", metavar="WHY",
+                    help="take the set up at this commit although the code of a run differs from the commit it was started at; the reason is recorded "
+                         "(a decision of the user, never the program's)")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     check(cfg)
@@ -246,6 +326,21 @@ def main() -> int:
         print(json.dumps({k: v for k, v in rep.items() if k != "runs"}, indent=1))
         return 0
     import cb_test_e6 as TEST
+    if a.move_commit_run_code and (out / "commit.json").is_file():
+        import time as _t
+        rec = json.loads((out / "commit.json").read_text())
+        now = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        if dirty:
+            raise SystemExit("this working directory has changed tracked files: the test runs from a fixed commit")
+        if rec["commit"] != now:
+            n_before = sum(len(lines_of(out, g["name"], lv)) for g in cfg["groups"] for lv in {x["level"] for x in cfg["items"]})
+            mv = out / "moves.json"                     # commit.json is written anew by the guard; the moves have a file of their own
+            moves = json.loads(mv.read_text()) if mv.is_file() else []
+            moves.append({"from": rec["commit"], "to": now, "why": a.move_commit_run_code, "run_code_differs": True,
+                          "runs_with_result_before": n_before, "time": _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime())})
+            mv.write_text(json.dumps(moves, indent=1))
+            (out / "commit.json").write_text(json.dumps({**rec, "commit": now, "earlier": [*(rec.get("earlier") or []), rec["commit"]]}))
     head = TEST.commit_guard(out, move=a.move_commit)
 
     from adamas_unit.model import load_env
@@ -272,12 +367,83 @@ def main() -> int:
     COST.same_list(st["prices"], prices, str(out / "state.json"))
     save = lambda: (out / "state.json").write_text(json.dumps(st, indent=1), encoding="utf-8")  # noqa: E731
     st["stopped"] = ""
+    st["lost"] = lost_runs(cfg, out)
     save()
+    watch = cfg.get("service_watch") or {}
+    import time as _time
+    from survival import service as SERVICE
+
+    def probe() -> bool:
+        """Three smallest calls, 20 s apart: the service answers all of them. Their tokens count under the cap."""
+        from adamas_unit.model import complete as plain
+        for i in range(3):
+            try:
+                _, p_in, p_out = plain([{"role": "user", "content": "ping"}], max_tokens=16)
+                st["probe_tokens"] = int(st.get("probe_tokens", 0)) + int(p_in) + int(p_out)
+            except Exception as e:  # noqa: BLE001 - any failure: the service is not back
+                print(f"PROBE: no answer ({type(e).__name__})", flush=True)
+                return False
+            if i < 2:
+                _time.sleep(20)
+        return True
+
+    def service_state() -> tuple[str, dict]:
+        """Why to pause ("" when not), and the figures: failed tries in the last hour and the hour before it,
+        calls given up; all since the last pause ended."""
+        since = float(st.get("service_since", 0))
+        now = _time.time()
+        rows = [r for r in service_rows(cfg, out) if r["time"] > since]
+        h1 = sum(1 for r in rows if r["time"] > now - 3600)
+        h0 = sum(1 for r in rows if now - 7200 < r["time"] <= now - 3600)
+        gave = sum(1 for r in rows if r["gave_up"])
+        fig = {"failed_tries_last_hour": h1, "failed_tries_hour_before": h0, "calls_given_up": gave}
+        why = ""
+        if watch and gave >= int(watch["gave_up"]):
+            why = f"{gave} calls were given up after every try"
+        elif watch and now - max(since, st.get("watch_from", now)) >= 7200 and h1 > int(watch["per_hour"]) and h0 > int(watch["per_hour"]):
+            why = f"more than {watch['per_hour']} failed tries in each of the last two hours ({h0}, {h1})"
+        return why, fig
+
+    def pause(why: str) -> bool:
+        """Paused, not ended: a probe every ``probe_minutes``; True when the service answers again. After
+        ``report_after_hours`` without an answer the program ends with exit code 3 and stays paused: started again,
+        it goes on probing."""
+        if not st.get("paused_since"):
+            st["paused_since"] = _time.time()
+            st.setdefault("pauses", []).append({"from": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()), "why": why})
+            save()
+        print(f"PAUSED: {why}; a probe every {watch['probe_minutes']} minutes", flush=True)
+        t0 = _time.time()
+        while True:
+            if _time.time() - t0 >= float(watch["report_after_hours"]) * 3600:
+                return False
+            _time.sleep(float(watch["probe_minutes"]) * 60)
+            if probe():
+                st["pauses"][-1]["to"] = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+                st["paused_since"] = 0
+                st["service_since"] = _time.time()
+                save()
+                print("RESUMED: the service answers again", flush=True)
+                return True
+            save()
+    st.setdefault("watch_from", _time.time())
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": cfg["models"], "test": bool(cfg.get("test"))}), flush=True)
     (out / "batches").mkdir(parents=True, exist_ok=True)
     seen_expect: dict[str, int] = {}
     stop = ""
+    # the runs lost before this start are not held against an instance (they were lost under the earlier code)
+    first_lost: dict[tuple[str, str], int] = {}
+    for r in st["lost"]:
+        first_lost[(r["group"], r["item"])] = first_lost.get((r["group"], r["item"]), 0) + 1
+    paused_out = False
     while not stop:
+        if watch:
+            why, fig = ("still paused", {}) if st.get("paused_since") else service_state()
+            if fig:
+                print("SERVICE " + json.dumps(fig), flush=True)
+            if why and not pause(why):
+                paused_out = True
+                break
         todo = plan(cfg, out)
         if a.only_first:
             todo = [b for b in todo if b["why"].startswith("first")]
@@ -299,7 +465,7 @@ def main() -> int:
 
         def launch(items: list[dict], batch_cap: int) -> int:
             cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", g["arm"], "--tokens", str(cap), "--batch-tokens", str(batch_cap),
-                   "--parallel", str(max(2, int(cfg["parallel"]))), "--min-cap", str(min(cap, batch_cap // len(items))), *flags_of(g, items[0])]
+                   "--parallel", str(max(2, int(cfg["parallel"]))), "--lost-goes-on", "--min-cap", str(min(cap, batch_cap // len(items))), *flags_of(g, items[0])]
             if g["skills"]:
                 cmd += ["--skills", str(ROOT / g["skills"]), "--skills-id", g["name"]]
             for x in items:
@@ -314,19 +480,16 @@ def main() -> int:
         lost = [x for x in xs if have(out, b["group"], x) == before[x["id"]]]
         text = blog.read_bytes()[at:].decode("utf-8", "replace")
         stopped = [ln for ln in text.splitlines() if ln.startswith("STOPPED: ")]
-        if lost and not stopped:                           # a run without a result: once more; the start that gave nothing is counted
-            for x in lost:
-                st["lost"].append({"group": b["group"], "item": x["id"], "tokens_counted": exp})
-            save()
-            if cfg["max_tokens"] - used(cfg, out) >= exp * len(lost):
-                code = launch(lost, cfg["max_tokens"] - used(cfg, out))
-                again = [x for x in lost if have(out, b["group"], x) == before[x["id"]]]
-                for x in again:
-                    st["lost"].append({"group": b["group"], "item": x["id"], "tokens_counted": exp})
-                if again:
-                    stop = f"{rid}: {len(again)} run(s) without a result, also when made once more"
-            else:
-                stop = f"{rid}: {len(lost)} run(s) without a result and not enough left under the cap to make them once more"
+        # 2026-12-11 (user): a run without a result is counted by what it really used and is made again -- the same
+        # instance, the same group -- when its turn comes in the plan. Lost twice for a reason other than the
+        # service (no call given up): that is not the service, and the set stops.
+        st["lost"] = lost_runs(cfg, out)
+        for x in lost:
+            mine = [r for r in st["lost"] if r["group"] == b["group"] and r["item"] == x["id"]]
+            print(f"LOST {b['group']} {x['id']}: no result; {mine[-1]['tokens_counted'] if mine else 0} prompt tokens counted; made again later", flush=True)
+            if not stopped and sum(1 for r in mine[first_lost.get((b["group"], x["id"]), 0):] if not r["service_gave_up"]) >= 2:
+                stop = stop or f"{rid}: {x['id']} ended twice without a result and no call was given up for the service: see {blog}"
+        save()
         new = lines_of(out, b["group"], b["level"])[n0:]
         for ln in new:
             k = ln.get("constraints") or {}
@@ -349,6 +512,9 @@ def main() -> int:
         save()
     st["stopped"] = stop
     save()
+    if paused_out:
+        print(f"PAUSED: the service has not answered for {watch['report_after_hours']} hours; start again to go on probing", flush=True)
+        return 3
     rep = report(cfg, out)
     print(json.dumps({"groups": {g: {"score": v["score_mean_over_kinds"], "kinds": {k: (x or {}).get("mean") for k, x in v["kinds"].items()}} for g, v in rep["groups"].items()},
                       "prompt_tokens_used": rep["prompt_tokens_used"]}, indent=1), flush=True)

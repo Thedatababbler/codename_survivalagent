@@ -49,10 +49,13 @@ def main() -> int:
     checks: dict[str, bool] = {}
     work = Path(tempfile.mkdtemp(prefix="pc_service_"))
 
-    checks["rule: unavailable (502, 503, 504), a failed connection and a timeout are tried again; a bad request, a rate limit, a broken body are not"] = (
-        all(SERVICE.transient(e) for e in (ServiceUnavailableError(), http(503), http(502), http(504), TimeoutError(), ConnectionResetError(),
+    checks["rule: unavailable (502, 503, 504), a limited rate (429), a failed connection and a timeout are tried again; a bad request, a broken body are not"] = (
+        all(SERVICE.transient(e) for e in (ServiceUnavailableError(), RateLimitError(), http(429), http(503), http(502), http(504), TimeoutError(), ConnectionResetError(),
                                            urllib.error.URLError("refused")))
-        and not any(SERVICE.transient(e) for e in (BadRequestError(), RateLimitError(), http(400), http(429), http(500), ValueError("x"), KeyError("x"))))
+        and not any(SERVICE.transient(e) for e in (BadRequestError(), http(400), http(500), ValueError("x"), KeyError("x"))))
+    checks["statistics: a failed try is told apart as 429, 503 or other"] = (
+        [SERVICE.kind(r) for r in ({"status": 429, "error": "HTTPError"}, {"status": None, "error": "RateLimitError"}, {"status": 503, "error": "x"},
+                                   {"status": None, "error": "APIConnectionError"})] == ["429", "429", "503", "other"])
     checks["rule: at most 8 more tries, about five minutes together"] = len(SERVICE.WAITS) == 8 and 290 <= sum(SERVICE.WAITS) <= 320
 
     log = work / "r1" / SERVICE.FILE
@@ -253,6 +256,137 @@ def main() -> int:
         checks["batch: a run's log carries its seed, so that a later batch does not write over it"] = any("-L-2-rep0-" in x for x in logs)
     finally:
         RUN.OUT = old_out
+
+    # the scheduler of the fixed-set runner, on a simulated set: no model, no agent, no sandbox
+    import time as TIME
+    import cb_test_e6 as TEST
+    from orchestra.sandbox import breach as BREACH
+    from orchestra.sandbox import guard as GUARD
+    from survival import cb as CBM
+    import cb_evolve as OLD
+    old_out = RUN.OUT
+    seen: dict = {}
+    live: list = []
+    clock = {"off": 0.0, "jump": 0.0, "inject": 0}
+    real_time = TIME.time
+
+    class Batch:
+        def __init__(self, cmd, **kw):
+            self.rid = cmd[cmd.index("--round") + 1]
+            self.specs = [cmd[i + 1] for i, x in enumerate(cmd) if x == "--run"]
+            self.polls = 0
+            self.pid = 1
+            seen["same_round"] = seen["same_round"] or any(p.rid == self.rid for p in live)
+            live.append(self)
+            seen["max"] = max(seen["max"], sum(len(p.specs) for p in live))
+            seen["started"] += [(self.rid, x) for x in self.specs]
+            d = RUN.OUT / self.rid
+            d.mkdir(parents=True, exist_ok=True)
+            self.runs = []
+            for x in self.specs:
+                run = f"r{len(seen['started'])}-{x.split(':')[2]}-{len(list(d.glob('r*')))}"
+                (d / run).mkdir()
+                (d / run / "ledger.json").write_text(json.dumps({"state": {"used": 40}}))
+                with (d / "index.jsonl").open("a") as fh:
+                    fh.write(json.dumps({"run": run, "seed": int(x.split(":")[2])}) + "\n")
+                self.runs.append((run, x))
+            if clock["inject"] > 0:                     # failed tries of this batch's first run, at the simulated time
+                clock["inject"] -= 1
+                with (d / self.runs[0][0] / SERVICE.FILE).open("a") as fh:
+                    for _ in range(70):
+                        fh.write(json.dumps({"time": TIME.time(), "at": "2026-01-01T00:00:00Z", "role": "summary", "error": "x", "status": 503,
+                                             "attempt": 1, "gave_up": False}) + "\n")
+
+        def poll(self):
+            self.polls += 1
+            if self.polls < 3:
+                return None
+            if self in live:
+                live.remove(self)
+                d = RUN.OUT / self.rid
+                for run, x in self.runs:
+                    fam, lv, seed = x.split(":")
+                    if self.rid.endswith("-b-L") and seed == "4002" and not seen["lost_once"]:
+                        seen["lost_once"] = True          # this one ends without a result, once
+                        continue
+                    res = {"run": run, "reward": 0.5, "ops_delivered": 1, "ops_total": 2, "cost": {"total": 1.0}, "counts": {"compactions": 1},
+                           "exit_status": "StreamEnded", "tokens": {"prompt": 100}, "graded_from": "snapshots", "grader_valid": 1.0}
+                    (d / run / "result.json").write_text(json.dumps(res))
+                    with (d / "runs.jsonl").open("a") as fh:
+                        fh.write(json.dumps({"run": run, "family": fam, "level": lv, "seed": int(seed), "rep": 0, "reward": 0.5, "exit_status": "StreamEnded",
+                                             "ops": "1/2", "cost": 1.0, "prompt_tokens": 100, "compactions": 1, "warning": 0, "critical": 0, "void": False,
+                                             "constraints": {}}) + "\n")
+            return 0
+    simcfg = {"test": True, "max_tokens": 10**7, "parallel": 2, "chunk": 2, "interleave": True, "models": {"executor": "m", "summary": "m"},
+              "adaptive": {"start": 4, "min": 2, "max": 8, "up_below": 20, "down_above": 60},
+              "service_watch": {"per_hour": 60, "gave_up": 3, "probe_minutes": 30, "report_after_hours": 6},
+              "groups": [{"name": n, "arm": "evolved", "skills": "", "flags": [], "fold": True, "handoff": False} for n in ("a", "b", "c")],
+              "items": [{"id": f"L-{sd}", "family": "f", "level": "L", "seed": sd, "kind": "k", "cost_limit": 1, "max_folds": 1, "max_handoffs": 1, "token_cap": 1000,
+                         "expect": 100, "reps": 1} for sd in (4001, 4002, 4003, 4004)]}
+
+    def simulate(name: str, jump: float, inject: int):
+        sim = work / name
+        RUN.OUT = sim / "cb"
+        seen.clear()
+        seen.update({"max": 0, "same_round": False, "started": [], "lost_once": False})
+        live.clear()
+        clock.update({"off": 0.0, "jump": jump, "inject": inject})
+        sim.mkdir()
+        (sim / "cfg.json").write_text(json.dumps(simcfg))
+        keep = (SETS.subprocess.Popen, TIME.sleep, TEST.commit_guard, GUARD.require_sandbox, CBM.ensure, CBM.instance, BREACH.scan_run, BREACH.report_section,
+                OLD.policy_section, sys.argv, sys.stdout)
+        SETS.subprocess.Popen, TIME.sleep = Batch, (lambda s: clock.update(off=clock["off"] + clock["jump"]))
+        TIME.time = lambda: real_time() + clock["off"]
+        import adamas_unit.model as MODEL
+        real_complete, MODEL.complete = MODEL.complete, (lambda msgs, **kw: ("ok", 1, 1))      # a probe never reaches a model here
+        TEST.commit_guard, GUARD.require_sandbox = (lambda out, move=False: (Path(out).mkdir(parents=True, exist_ok=True), "c0")[1]), (lambda *a, **k: None)
+        CBM.ensure, CBM.instance = (lambda *a, **k: None), (lambda *a, **k: None)
+        BREACH.scan_run, BREACH.report_section, OLD.policy_section = (lambda *a, **k: {}), (lambda scans: ""), (lambda dirs: "")
+        sys.argv, buf = ["cb_sets.py", "--config", str(sim / "cfg.json"), "--out", str(sim / "set")], io.StringIO()
+        sys.stdout = buf
+        try:
+            code_s = SETS.main()
+            err_s = ""
+        except BaseException as e:  # noqa: BLE001
+            code_s, err_s = -1, f"{type(e).__name__}: {e}"
+        finally:
+            (SETS.subprocess.Popen, TIME.sleep, TEST.commit_guard, GUARD.require_sandbox, CBM.ensure, CBM.instance, BREACH.scan_run, BREACH.report_section,
+             OLD.policy_section, sys.argv, sys.stdout) = keep
+            TIME.time = real_time
+            MODEL.complete = real_complete
+        if err_s:
+            print("scheduler:", err_s, buf.getvalue()[-600:])
+        st_s = json.loads((sim / "set" / "state.json").read_text()) if (sim / "set" / "state.json").is_file() else {}
+        return code_s, buf.getvalue(), st_s, sim
+    code_s, out_s, st_s, sim = simulate("sim", 0.0, 0)
+    buf = io.StringIO(out_s)
+    made = {}
+    for gname in ("a", "b", "c"):
+        f = RUN.OUT / f"set-{gname}-L" / "runs.jsonl"
+        for ln in (f.read_text().splitlines() if f.is_file() else []):
+            k = (gname, json.loads(ln)["seed"])
+            made[k] = made.get(k, 0) + 1
+    order = [rid for rid, _ in seen["started"]]
+    checks["scheduler: every run of the set is made exactly once; several batches run at a time, never more runs than the width and never two batches "
+           "of one round; the groups take turns on a chunk"] = (
+        code_s == 0 and len(made) == 12 and set(made.values()) == {1} and 2 < seen["max"] <= 4 and not seen["same_round"]
+        and [x[4] for x in dict.fromkeys(order[:6])] == ["a", "b", "c"] and "DONE: every run of the set is made" in buf.getvalue())
+    checks["scheduler: a run without a result is counted by what it used and made again -- the same instance, the same group; the width's start is logged"] = (
+        seen["lost_once"] and sum(1 for rid, x in seen["started"] if rid == "set-b-L" and x.endswith(":4002")) == 2
+        and [(x["group"], x["item"], x["tokens_counted"]) for x in st_s.get("lost", [])] == [("b", "L-4002", 40)]
+        and SETS.used(simcfg, sim / "set") == 12 * 100 + 40
+        and [(x["from"], x["to"]) for x in st_s.get("parallel_log", [])] == [(None, 4)] and "LOST b L-4002" in buf.getvalue())
+    code_u, out_u, st_u, _ = simulate("sim_up", 1300.0, 0)
+    code_d, out_d, st_d, _ = simulate("sim_down", 900.0, 6)
+    ups = [(x["from"], x["to"]) for x in st_u.get("parallel_log", [])]
+    downs = [(x["from"], x["to"]) for x in st_d.get("parallel_log", [])]
+    checks["width: after an hour with few failed tries and no run lost one more run side by side; after an hour with more than 60 two fewer, "
+           "never below 2; every change is a line of the log and the set is still made whole"] = (
+        code_u == 0 and code_d == 0 and ups[:2] == [(None, 4), (4, 5)] and all(b2 == a2 + 1 for a2, b2 in ups[1:])
+        and downs[:2] == [(None, 4), (4, 2)] and all(t >= 2 for _, t in downs) and ("PAUSED" not in out_d or "RESUMED" in out_d)
+        and st_d["hours"][0]["failed_tries"] > 60 and st_d["hours"][0]["of_them_503"] == st_d["hours"][0]["failed_tries"]
+        and "DONE: every run of the set is made" in out_u and "DONE: every run of the set is made" in out_d)
+    RUN.OUT = old_out
 
     bad_n = 0
     for name, ok in checks.items():

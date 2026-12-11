@@ -34,6 +34,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -86,11 +87,14 @@ def have(out: Path, group: str, x: dict) -> int:
     return sum(1 for ln in lines_of(out, group, x["level"]) if ln["seed"] == x["seed"])
 
 
-def plan(cfg: dict, out: Path | None = None) -> list[dict]:
+FLYING: dict[str, set[str]] = {}       # round in flight -> the runs its index held when the batch began (the others are not lost: they are running)
+
+
+def plan(cfg: dict, out: Path | None = None, busy: set[tuple[str, str]] | None = None) -> list[dict]:
     """The batches still to run, in order: those of ``first``, then round by round, group by group, level by level."""
     done = (lambda g, x: have(out, g, x)) if out is not None else (lambda g, x: 0)  # noqa: E731
     by_id = {x["id"]: x for x in cfg["items"]}
-    out_list, planned = [], {}
+    out_list, planned = [], {k: 1 for k in (busy or set())}        # a run in flight is not planned again
 
     def add(g: dict, items: list[dict], rnd: int, why: str) -> None:
         by_level: dict[str, list[dict]] = {}
@@ -110,7 +114,7 @@ def plan(cfg: dict, out: Path | None = None) -> list[dict]:
             # group. The instances of a level are cut into fixed chunks (as many as run side by side); the chunks of
             # the levels take turns; every group runs a chunk before the next chunk begins, and the group that goes
             # first moves on by one with every chunk.
-            n = max(2, int(cfg["parallel"]))
+            n = max(2, int(cfg.get("chunk") or cfg["parallel"]))
             per: dict[str, list[list[dict]]] = {}
             for x in cfg["items"]:
                 if x["reps"] >= rnd:
@@ -143,7 +147,7 @@ def lost_runs(cfg: dict, out: Path) -> list[dict]:
                 continue
             got = {ln["run"] for ln in lines_of(out, g["name"], lv)}
             for row in (json.loads(x) for x in (d / "index.jsonl").read_text().splitlines()):
-                if row["run"] in got:
+                if row["run"] in got or (d.name in FLYING and row["run"] not in FLYING[d.name]):
                     continue
                 led = d / row["run"] / "ledger.json"
                 real = int(json.loads(led.read_text())["state"]["used"]) if led.is_file() else 0
@@ -240,8 +244,10 @@ def report(cfg: dict, out: Path) -> dict:
                      "mean_over_instances": round(sum(mean_of(g, i) for i in items) / len(items), 4) if full else None}
     rep: dict = {"groups": groups, "prompt_tokens_used": used(cfg, out), "lost": lost_runs(cfg, out), "stopped": state(out).get("stopped", "")}
     # the failed tries of model calls (2026-12-11): per group, and per hour (UTC)
+    from survival import service as SERVICE
     sv = service_rows(cfg, out)
     with_result = {r["run"] for per in res.values() for rs in per.values() for r in rs}
+    rep["parallel"] = {"now": state(out).get("parallel"), "changes": state(out).get("parallel_log", []), "hours": state(out).get("hours", [])}
     rep["service"] = {"groups": {}, "by_hour": {}, "pauses": state(out).get("pauses", []), "probe_tokens": state(out).get("probe_tokens", 0)}
     for g in res:
         mine = [r for r in sv if r["group"] == g]
@@ -252,13 +258,14 @@ def report(cfg: dict, out: Path) -> dict:
         for r in mine:
             if r["run"] in with_result:
                 per_run[r["run"]] = per_run.get(r["run"], 0) + 1
-        rep["service"]["groups"][g] = {"retries": len(mine), "by_role": by_role, "calls_given_up": sum(1 for r in mine if r["gave_up"]),
+        rep["service"]["groups"][g] = {"retries": len(mine), "by_role": by_role, "by_kind": {k: sum(1 for r in mine if SERVICE.kind(r) == k) for k in ("429", "503", "other")}, "calls_given_up": sum(1 for r in mine if r["gave_up"]),
                                        "runs_with_result": sum(len(rs) for rs in res[g].values()), "runs_with_result_that_retried": len(per_run),
                                        "retries_in_runs_with_result": sum(per_run.values()), "most_in_one_run": max(per_run.values(), default=0),
                                        "runs_without_result": sum(1 for x in rep["lost"] if x["group"] == g)}
     for r in sv:
-        h = str(r["at"])[:13]
-        rep["service"]["by_hour"][h] = rep["service"]["by_hour"].get(h, 0) + 1
+        h = rep["service"]["by_hour"].setdefault(str(r["at"])[:13], {"all": 0, "429": 0, "503": 0, "other": 0})
+        h["all"] += 1
+        h[SERVICE.kind(r)] += 1
     def against(cand: str) -> dict:
         pairs = {}
         for g in res:
@@ -396,7 +403,8 @@ def main() -> int:
         h1 = sum(1 for r in rows if r["time"] > now - 3600)
         h0 = sum(1 for r in rows if now - 7200 < r["time"] <= now - 3600)
         gave = sum(1 for r in rows if r["gave_up"])
-        fig = {"failed_tries_last_hour": h1, "failed_tries_hour_before": h0, "calls_given_up": gave}
+        last = [SERVICE.kind(r) for r in rows if r["time"] > now - 3600]
+        fig = {"failed_tries_last_hour": h1, "of_them_429": last.count("429"), "of_them_503": last.count("503"), "failed_tries_hour_before": h0, "calls_given_up": gave}
         why = ""
         if watch and gave >= int(watch["gave_up"]):
             why = f"{gave} calls were given up after every try"
@@ -436,49 +444,89 @@ def main() -> int:
     for r in st["lost"]:
         first_lost[(r["group"], r["item"])] = first_lost.get((r["group"], r["item"]), 0) + 1
     paused_out = False
-    while not stop:
-        if watch:
-            why, fig = ("still paused", {}) if st.get("paused_since") else service_state()
-            if fig:
-                print("SERVICE " + json.dumps(fig), flush=True)
-            if why and not pause(why):
-                paused_out = True
-                break
-        todo = plan(cfg, out)
-        if a.only_first:
-            todo = [b for b in todo if b["why"].startswith("first")]
-        if not todo:
-            break
-        b = todo[0]
+    # 2026-12-11 (user): how many runs are made side by side follows the service. A batch is still one group on one
+    # chunk of instances, in the order of the plan; several batches run at a time as long as their runs together do
+    # not exceed the width. Once an hour: fewer than ``up_below`` failed tries and no run lost -> one more (at most
+    # ``max``); more than ``down_above``, or a run lost after a call was given up -> two fewer (at least ``min``).
+    adaptive = cfg.get("adaptive") or {}
+    flying: list[dict] = []
+
+    def width() -> int:
+        return int(st.get("parallel") or max(2, int(cfg["parallel"])))
+
+    def set_width(to: int, why: str, **fig: Any) -> None:
+        row = {"at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()), "from": st.get("parallel"), "to": int(to), "why": why,
+               "runs_in_flight": sum(len(j["b"]["items"]) for j in flying), **fig}
+        st.setdefault("parallel_log", []).append(row)
+        st["parallel"] = int(to)
+        save()
+        print("PARALLEL " + json.dumps(row), flush=True)
+
+    def hourly() -> None:
+        now = _time.time()
+        if now - float(st["parallel_checked"]) < 3600:
+            return
+        rows = [r for r in service_rows(cfg, out) if r["time"] > now - 3600]
+        kinds = [SERVICE.kind(r) for r in rows]
+        seen = set(st.get("lost_seen") or [])
+        fresh = [x for x in lost_runs(cfg, out) if x["run"] not in seen]
+        gave = [x for x in fresh if x["service_gave_up"]]
+        fig = {"failed_tries": len(rows), "of_them_429": kinds.count("429"), "of_them_503": kinds.count("503"), "of_them_other": kinds.count("other"),
+               "runs_lost": len(fresh), "runs_lost_after_a_call_was_given_up": len(gave)}
+        w = width()
+        if len(rows) > int(adaptive["down_above"]) or gave:
+            to, why = max(int(adaptive["min"]), w - 2), "more failed tries than the bound, or a run lost after a call was given up: two fewer"
+        elif len(rows) < int(adaptive["up_below"]) and not fresh:
+            to, why = min(int(adaptive["max"]), w + 1), "few failed tries and no run lost: one more"
+        else:
+            to, why = w, ""
+        print("HOUR " + json.dumps({**fig, "parallel": w, "next": to}), flush=True)
+        st.setdefault("hours", []).append({"at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()), **fig, "parallel": w, "next": to})
+        if to != w:
+            set_width(to, why, **fig)
+        st["parallel_checked"], st["lost_seen"] = now, [x["run"] for x in lost_runs(cfg, out)]
+        save()
+
+    def start(b: dict) -> str:
+        """"" (started), "wait" (not now), or the reason to stop."""
         g = groups[b["group"]]
         xs = b["items"]
         exp = max([xs[0]["expect"], seen_expect.get(b["level"], 0)])
         need = exp * len(xs)
-        left = cfg["max_tokens"] - used(cfg, out)
-        print(f"ESTIMATE {b['group']} {b['level']} ({b['why']}): {len(xs)} run(s), about {exp} prompt tokens each ({need} together; calls x mean context); "
-              f"used {used(cfg, out)} of {cfg['max_tokens']}, {left} left", flush=True)
+        now_used = used(cfg, out)
+        left = cfg["max_tokens"] - now_used - sum(j["need"] for j in flying)
         if left < need:
-            stop = f"token cap: {used(cfg, out)} of {cfg['max_tokens']} used, {left} left; the next batch is expected to use about {need}"
-            break
+            if flying:
+                return "wait"
+            return f"token cap: {now_used} of {cfg['max_tokens']} used, {left} left; the next batch is expected to use about {need}"
+        print(f"ESTIMATE {b['group']} {b['level']} ({b['why']}): {len(xs)} run(s), about {exp} prompt tokens each ({need} together; calls x mean context); "
+              f"used {now_used} of {cfg['max_tokens']}, {left} left; {sum(len(j['b']['items']) for j in flying)} run(s) in flight, width {width()}", flush=True)
         rid = round_of(out, b["group"], b["level"])
         cap = xs[0]["token_cap"]
-
-        def launch(items: list[dict], batch_cap: int) -> int:
-            cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", g["arm"], "--tokens", str(cap), "--batch-tokens", str(batch_cap),
-                   "--parallel", str(max(2, int(cfg["parallel"]))), "--lost-goes-on", "--min-cap", str(min(cap, batch_cap // len(items))), *flags_of(g, items[0])]
-            if g["skills"]:
-                cmd += ["--skills", str(ROOT / g["skills"]), "--skills-id", g["name"]]
-            for x in items:
-                cmd += ["--run", f"{x['family']}:{x['level']}:{x['seed']}"]
-            with (out / "batches" / f"{rid}.log").open("a", encoding="utf-8") as log:
-                return subprocess.run(cmd, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT).returncode
-        n0 = len(lines_of(out, b["group"], b["level"]))
-        before = {x["id"]: have(out, b["group"], x) for x in xs}
+        batch_cap = min(left, cap * len(xs))
+        cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", g["arm"], "--tokens", str(cap), "--batch-tokens", str(batch_cap),
+               "--parallel", str(max(2, int(cfg.get("chunk") or cfg["parallel"]))), "--lost-goes-on", "--min-cap", str(min(cap, batch_cap // len(xs))), *flags_of(g, xs[0])]
+        if g["skills"]:
+            cmd += ["--skills", str(ROOT / g["skills"]), "--skills-id", g["name"]]
+        for x in xs:
+            cmd += ["--run", f"{x['family']}:{x['level']}:{x['seed']}"]
         blog = out / "batches" / f"{rid}.log"
-        at = blog.stat().st_size if blog.is_file() else 0   # the log is appended to: only what this start writes says how it ended
-        code = launch(xs, left)
-        lost = [x for x in xs if have(out, b["group"], x) == before[x["id"]]]
-        text = blog.read_bytes()[at:].decode("utf-8", "replace")
+        idx = RUN.OUT / rid / "index.jsonl"
+        job = {"b": b, "rid": rid, "need": need, "blog": blog, "at": blog.stat().st_size if blog.is_file() else 0,   # the log is appended to
+               "n0": len(lines_of(out, b["group"], b["level"])), "before": {x["id"]: have(out, b["group"], x) for x in xs}}
+        FLYING[rid] = {json.loads(x)["run"] for x in idx.read_text().splitlines()} if idx.is_file() else set()
+        job["log"] = blog.open("a", encoding="utf-8")
+        job["proc"] = subprocess.Popen(cmd, cwd=str(ROOT), stdout=job["log"], stderr=subprocess.STDOUT)
+        flying.append(job)
+        return ""
+
+    def finish(job: dict, code: int) -> str:
+        """What a batch that has ended says: its lines are printed and counted; the reason to stop, or ""."""
+        stop = ""
+        b, rid, blog, xs = job["b"], job["rid"], job["blog"], job["b"]["items"]
+        FLYING.pop(rid, None)
+        lost = [x for x in xs if have(out, b["group"], x) == job["before"][x["id"]]]
+        text = blog.read_bytes()[job["at"]:].decode("utf-8", "replace")
         stopped = [ln for ln in text.splitlines() if ln.startswith("STOPPED: ")]
         # 2026-12-11 (user): a run without a result is counted by what it really used and is made again -- the same
         # instance, the same group -- when its turn comes in the plan. Lost twice for a reason other than the
@@ -489,14 +537,14 @@ def main() -> int:
             print(f"LOST {b['group']} {x['id']}: no result; {mine[-1]['tokens_counted'] if mine else 0} prompt tokens counted; made again later", flush=True)
             if not stopped and sum(1 for r in mine[first_lost.get((b["group"], x["id"]), 0):] if not r["service_gave_up"]) >= 2:
                 stop = stop or f"{rid}: {x['id']} ended twice without a result and no call was given up for the service: see {blog}"
-        save()
-        new = lines_of(out, b["group"], b["level"])[n0:]
+        new = lines_of(out, b["group"], b["level"])[job["n0"]:]
         for ln in new:
             k = ln.get("constraints") or {}
             seen_expect[b["level"]] = max(seen_expect.get(b["level"], 0), int(1.1 * ln["prompt_tokens"]))
             print(json.dumps({"group": b["group"], "level": b["level"], "seed": ln["seed"], "reward": ln["reward"], "exit_status": ln["exit_status"], "ops": ln["ops"],
                               "cost": ln["cost"], "prompt_tokens": ln["prompt_tokens"], "compactions": ln["compactions"], "handoffs": ln.get("handoffs"),
-                              "handoffs_failed": ln.get("handoffs_failed"), "cost_exhausted": k.get("cost_exhausted"), "warning": ln["warning"], "critical": ln["critical"]}), flush=True)
+                              "handoffs_failed": ln.get("handoffs_failed"), "cost_exhausted": k.get("cost_exhausted"), "warning": ln["warning"], "critical": ln["critical"],
+                              "wall_seconds": ln.get("wall_seconds"), "at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())}), flush=True)
             if ln["warning"]:
                 st["warnings"].append({"round": rid, "run": ln["run"], "warning": ln["warning"]})
             if ln["void"] or ln["critical"]:
@@ -510,6 +558,57 @@ def main() -> int:
         if not stop and code != 0 and not new:
             stop = f"{rid}: cb_run.py exit code {code}"
         save()
+        return stop
+
+    if adaptive:
+        st.setdefault("parallel_checked", _time.time())
+        st.setdefault("lost_seen", [x["run"] for x in st["lost"]])
+        if not st.get("parallel"):
+            set_width(int(adaptive["start"]), "the start of the adaptive width (user decision 2026-12-11)")
+    checked, why = 0.0, ""
+    while True:
+        for job in list(flying):
+            code = job["proc"].poll()
+            if code is None:
+                continue
+            flying.remove(job)
+            job["log"].close()
+            stop = finish(job, code) or stop
+        if adaptive:
+            hourly()
+        if watch and not stop and _time.time() - checked >= 60:
+            checked = _time.time()
+            why, fig = ("still paused", {}) if st.get("paused_since") else service_state()
+            if why and not flying:                      # the runs in flight are let end; then paused
+                if not pause(why):
+                    paused_out = True
+                    break
+                why, checked = "", 0.0
+                continue
+        if stop or why:
+            if not flying:
+                break
+            _time.sleep(10)
+            continue
+        busy = {(j["b"]["group"], x["id"]) for j in flying for x in j["b"]["items"]}
+        todo = plan(cfg, out, busy=busy)
+        if a.only_first:
+            todo = [b for b in todo if b["why"].startswith("first")]
+        if not todo and not flying:
+            break
+        for b in todo:
+            n_fly = sum(len(j["b"]["items"]) for j in flying)
+            if flying and (not adaptive or n_fly + len(b["items"]) > width() or any(j["rid"] == round_of(out, b["group"], b["level"]) for j in flying)):
+                break
+            if watch and not flying:
+                print("SERVICE " + json.dumps(service_state()[1]), flush=True)
+            r = start(b)
+            if r == "wait":
+                break
+            if r:
+                stop = r
+                break
+        _time.sleep(10 if flying else 0)
     st["stopped"] = stop
     save()
     if paused_out:

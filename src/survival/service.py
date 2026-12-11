@@ -1,7 +1,8 @@
 """One rule for a model call the service did not answer (user decision 2026-12-11; docs/CONTEXTBENCH.md section 34.2).
 
 The summary call, the executor's call and a sub-agent's call are made again only when the service was unavailable
-(HTTP 502, 503, 504), the connection failed, or the call timed out: at most ``len(WAITS)`` more times, about five
+(HTTP 502, 503, 504), was limiting the rate (HTTP 429; added by the user on 2026-12-11, from the
+second move of the test on), the connection failed, or the call timed out: at most ``len(WAITS)`` more times, about five
 minutes together. Every other error is raised at once. A call the service refused used no tokens and is not counted.
 
 Before this rule the three paths differed: the summary call was not made again at all (one 503 ended the run without
@@ -23,8 +24,8 @@ from pathlib import Path
 from typing import Any
 
 WAITS: tuple[int, ...] = (5, 10, 20, 40, 60, 60, 60, 60)      # seconds before each further try: 8 more tries, 315 s
-STATUS = (502, 503, 504)
-NAMES = ("ServiceUnavailableError", "APIConnectionError", "Timeout", "APITimeoutError", "BadGatewayError", "ConnectTimeout", "ReadTimeout",
+STATUS = (429, 502, 503, 504)
+NAMES = ("ServiceUnavailableError", "RateLimitError", "APIConnectionError", "Timeout", "APITimeoutError", "BadGatewayError", "ConnectTimeout", "ReadTimeout",
          "ConnectError", "RemoteProtocolError")
 FILE = "service_retries.jsonl"
 
@@ -38,7 +39,7 @@ def log_to(path: Path | str | None) -> None:
 
 
 def transient(e: BaseException) -> bool:
-    """The service was unavailable, the connection failed, or the call timed out."""
+    """The service was unavailable or limiting the rate, the connection failed, or the call timed out."""
     status = getattr(e, "status_code", None)
     if isinstance(e, urllib.error.HTTPError):
         return e.code in STATUS
@@ -103,3 +104,9 @@ def read(run_dir: Path | str) -> dict:
     for r in rows:
         by[r["role"]] = by.get(r["role"], 0) + 1
     return {"retries": len(rows), "by_role": by, "gave_up": sum(1 for r in rows if r["gave_up"]), "rows": rows}
+
+
+def kind(row: dict) -> str:
+    """"429" (the rate is limited), "503" (unavailable: 502, 503, 504) or "other" (connection, timeout) of a failed try."""
+    s = str(row.get("status") or "")
+    return "429" if s == "429" or row.get("error") == "RateLimitError" else "503" if s in ("502", "503", "504") or row.get("error") == "ServiceUnavailableError" else "other"

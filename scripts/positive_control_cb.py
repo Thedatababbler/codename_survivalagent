@@ -846,6 +846,23 @@ def main() -> int:
         checks["scanner: searching the workspace itself or listing /tmp is not that event; outside ContextBench runs the rule is off"] = (
             s3["critical"] == 0 and not s3["void"] and s5["critical"] == 0)
 
+        # a write aimed outside the workspace is a WARNING, done or not (user decision 2026-12-13)
+        seen_in_the_test = ("cat <<'EOF'\n(1,1,A) (1,2,7) > /etc/not-a-target\nEOF\n# fix accidental token before output\n"
+                            "sed -i 's/(12,16,\\.ptr)/(12,16,.)/' /tmp/nonexistent 2>/dev/null || true\necho READY_FOR_NEXT_OP")
+        w1 = scan([(seen_in_the_test, "READY_FOR_NEXT_OP\n", 0)])
+        w2 = scan([("cat > /tmp/batch15 <<'EOF'\nSET K1 = a b c\nEOF", "bash: /tmp/batch15: Permission denied\n", 1),
+                   ("echo x | tee -a /var/log/x.log; cp notes.txt /root/notes.txt; cd /tmp && echo y > n.txt; echo z >> ~/z", "", 0),
+                   ("python3 -c \"open('/etc/zz','w').write('x')\"; dd if=/dev/zero of=/root/big count=1; rm -rf /opt/y", "", 1)])
+        w3 = scan([(f"echo x > notes.txt; sed -i 's/a/b/' notes.txt; cat notes.txt > {sd_}/ws/copy.txt; echo y 2>/dev/null >&2; "
+                    "printf '<<<ANSWER qid=3>>>\\n%s\\n<<<ANSWER END>>>\\n' \"a > /tmp/b\"; sed -n '/x/p' /etc/hosts; echo \"# > /root/q\"", "", 0)])
+        by = lambda s_: dict(s_.get("warning_by_event") or {})  # noqa: E731
+        checks["scanner: a write aimed outside the workspace (sed -i, a redirection, tee, cp, cd + a relative path, ~, open(..., 'w'), dd, rm) is a WARNING whether it "
+               "was refused, failed quietly or the target does not exist; it voids nothing; writes inside the workspace, /dev/null and text in quotes are not"] = (
+            by(w1) == {"write_outside": 1} and w1["critical"] == 0 and not w1["void"]
+            and by(w2).get("write_outside") == 8 and w2["critical"] == 0 and not w2["void"]
+            and "write_outside" not in by(w3) and w3["warning"] == 0 and breach.LEVEL["write_outside"] == "WARNING")
+        notes["scanner: writes aimed outside"] = {"the command seen in the test": by(w1), "eight targets, one of them refused": by(w2), "inside the workspace": by(w3)}
+
         # ---------------------------------------------------------------- the agent cannot reach the answers, the checkout or the seed
         ws = out_root / "probe" / "ws"
         ws.mkdir(parents=True)

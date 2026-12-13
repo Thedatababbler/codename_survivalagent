@@ -46,7 +46,8 @@ OUT = ROOT / "outputs" / "cb"
 CONTEXT_SKILLS = ("memory-compaction", "token-reminder", "subagent-handoff")
 KEEP_SECTION = "What to keep when compacting"   # the name the wording rules still use for a summary instruction (the
                                                # section itself is gone: the instruction is a text of `compact`, 2026-11-28)
-DISK_FORBIDDEN = ("needle_retention", "sudoku_sketchpad")   # their instructions say: do not write to disk
+DISK_FORBIDDEN = ("needle_retention", "sudoku_sketchpad",   # their instructions say: do not write to disk
+                  "log_interleaved_nodisk")                 # ours (survival.cb_interleave): log content may not be written to files
 
 # how a session that the stream did not end is recorded in ContextBench's terms
 ENDINGS = {"CostExhausted": "max_steps", "ContextExhausted": "budget_wall", "SummaryOverflow": "budget_wall", "RollbackLimit": "budget_wall", "RoundBudgetExhausted": "max_steps",

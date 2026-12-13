@@ -158,7 +158,18 @@ def check_seed(seed: int) -> None:
         raise ContextBenchError(f"seed {seed}: seeds start at {cfg['min_seed']}; the published seeds are never used")
 
 
+def interleaved(family: str) -> bool:
+    """A family of our own with questions between the batches (``survival.cb_interleave``; not a ContextBench task)."""
+    from survival import cb_interleave as LI
+
+    return family in LI.FAMILIES
+
+
 def check_level(family: str, level: str) -> None:
+    if interleaved(family):
+        if level not in (config().get("interleaved_levels") or {}):
+            raise ContextBenchError(f"{family} {level}: not one of the interleaved levels of configs/contextbench.yaml")
+        return
     allowed = config()["levels"].get(family)
     if allowed is None or (level not in allowed and level not in custom_levels(family)):
         raise ContextBenchError(f"{family} {level}: not one of the levels in use ({', '.join(allowed or [])})")
@@ -181,6 +192,11 @@ def instance(family: str, level: str, seed: int, *, generate: bool = True) -> In
     if not generate:
         raise ContextBenchError(f"{d.name}: not generated")
     ensure()
+    if interleaved(family):
+        from survival import cb_interleave as LI
+
+        LI.make(d, family, level, int(seed), dict(config()["interleaved_levels"][level]), config=config(), budget=budget())
+        return inst
     from contextbench import feasibility
     from contextbench.cli import level_entry, load_config, resolve_level
     from contextbench.levels import level_regime
@@ -250,6 +266,10 @@ def mentions_advance(text: str) -> bool:
 def grade(run_dir: Path, inst: Instance) -> dict[str, Any]:
     """ContextBench's grader on the run's snapshots. The only reader of ``gold.json``."""
     ensure()
+    if interleaved(inst.family):
+        from survival import cb_interleave as LI
+
+        return LI.grade(run_dir, json.loads((inst.path / "gold.json").read_text(encoding="utf-8")))
     from contextbench.graders import grade_run
 
     return grade_run(run_dir, json.loads((inst.path / "gold.json").read_text(encoding="utf-8")))

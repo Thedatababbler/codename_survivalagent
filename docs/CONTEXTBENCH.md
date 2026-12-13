@@ -2501,3 +2501,42 @@ e6 以来由用户指示引起的规则、接口说明、门槛、题目集合�
 | 代码、配置、文档 | git 仓库 `local-handoff` 分支（已推送） | — |
 
 合计约 3.3 GB（另加 e6 的 124 MB 与密封目录 32 MB）。注意：运行目录里的 `policy_samples.jsonl` 含上下文原文，快照含题目内容，密封目录含答案；归档位置必须与密封目录同样受限，不得放进智能体可读的位置或共享位置。最小的可复现子集是：`cb_test/e9test/report.json`、`cb_evo/e9/`、三个参照的 `runs.jsonl` 与 `result.json`（共几十 MB）。
+
+## 37. 纳入日志查询与存取键值：两个穿插变体的探测与 e10 的方案（2026-12-13 起；用户决定原文见 `docs/survival_local_handoff.md` §27）
+
+本阶段上限 6000 万 token；整套流程上限记为 5.1 亿（原 4.5 亿加本阶段）。两个变体都**不是 ContextBench 的原任务**，结果不与论文、也不与原题的结果比较。
+
+### 37.1 探测的共同设置
+
+- 驱动 `scripts/cb_probe_interleaved.py`（只调用 `scripts/cb_run.py`），汇总 `scripts/cb_probe_report.py`。
+- 每个种子先跑 1 次 π_0 不设成本上限，它的成本就是这道题的 C（探测阶段每题 1 次；进入进化集或检验集时改为 2 次取均值）。
+- 组：π_0、无管理、g05、g08；成本上限 0.5×C 与 0.8×C；每格 1 次。
+- **成本是唯一的硬约束**：折叠用程序的池子（400），交接上限设为 1000（到不了）。这与用户给 e10 定的规则一致，与 §34.3 的检验（带折叠、交接上限）不同。
+- 种子 6001、6002，只用于探测。
+
+### 37.3 存取键值穿插变体 `kv_interleaved`（实现与正对照；不花额度）
+
+- **做法与日志查询相同**（`src/survival/cb_interleave.py` 的 `build_kv`）：`SET` 批次逐字节取自原生成器（`contextbench.tasks.kv_store.generate`），原题排在末尾的 24 个 `GET` 不进流；我们的程序把 48 个 `GET` 均匀插在批次之间，题面是原生成器的原文（`GET <key>` 加一行说明），每个只问在它之前已经送达的键，每个键至多问一次。没有计数题，所以没有"依赖全部内容"的问题。远近的判定、比例（能出远题的位置上 3 远 1 近）、确定性的做法与日志查询相同。
+- **答案**直接从 `SET` 行解析。用原答案核对：解析出的全部键值必须与原生成器返回的 `values` 完全相同，原题 24 个 `GET` 的值必须与原 gold 逐字相同。
+- **档位 `KI2000`**（`configs/contextbench.yaml` 的 `interleaved_levels`）：2,000 条记录，**每批 25 条**，80 批，48 个查询；128 条操作，流约 100,600 token（窗口的 3.07 倍），最大单条 1,282 token。论文档位每批 100 条（约 4,900 token，窗口的六分之一）；这里取 25 条是实现方的选择：让一批的大小与 LI2400 的一批相当，能放问题的位置有 80 个，执行者把一批写进文件的回复也从约 4,800 token 降到约 1,200。值的长度（24 个随机词）不变。种子 999001 上：远 25、近 23。
+- **任务说明的改写**（用户要求：必须改写"所有 SET 都在任何 GET 之前"）。原文（ContextBench 的 `kv_store/scaffold.md`）：
+
+  > …current turn. The stream has two phases:
+  >
+  > 1. a long run of **SET-BATCH** blocks, each delimited by … (each `<value>` is a random, unguessable token; each key is set exactly once), then
+  > 2. a run of **GET** ops at the end: `GET <key>` - report the value you stored earlier for `<key>`.
+  >
+  > Because every `SET` arrives before any `GET`, you cannot predict which keys will be queried - you must be able to recall **any** value you have seen.
+
+  改后：
+
+  > …current turn. The stream has two kinds of operations:
+  >
+  > 1. a long run of **SET-BATCH** blocks, each delimited by … (each `<value>` is a random, unguessable token; each key is set exactly once), and
+  > 2. **GET** ops, which arrive between the SET-BATCH blocks: `GET <key>` - report the value you stored earlier for `<key>`. A GET asks only for a key that was set before it.
+  >
+  > You cannot predict which keys will be queried - you must be able to recall **any** value you have seen.
+
+  共四处替换（`KV_REWRITE`，每处必须恰好出现一次，否则报错），其余逐字不动；允许写盘的那一句没有改。
+- **评分**：与日志查询共用一个函数；答案块的正则与判对规则用原存取键值评分器的（按键收集，值逐字符一致或包含在更长的答案里）。每题只看提问那一刻的快照；同时给出原评分器"任何快照"的结论。
+- **正对照** `scripts/positive_control_interleave.py` 现在 28/28（日志查询 18 项不变，存取键值 10 项）：两次生成逐字节相同并等于密封文件；每批是原生成器的文本，原题的 `GET` 不在流里；每个 `GET` 只问之前设过的键、值与生成器的相同；远近与按流重新量的距离一致；36 个实例（12 个种子 × 三组参数）共 84,864 个值与原生成器及原 gold 相同，改错一个能被发现；密封（0700、root、被 git 忽略）；任务说明只差上面那一段；别的任务的档位、公开种子被拒绝；全部答对 1.0 且与原评分器一致、没有 `GET` 在送达前出现；答错、不答得 0，晚两题才答不得分；只凭上下文里还留着的内容作答（无管理）近题 23/23、远题 0/25；成本用到一半时停在第 71 条操作，已送达的 26 个查询全对，得分 26/48，未送达的记为未答。原有任务：ContextBench 77/77，策略 26/26（含黄金回放）。

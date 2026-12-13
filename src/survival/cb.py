@@ -167,7 +167,10 @@ def interleaved(family: str) -> bool:
 
 def check_level(family: str, level: str) -> None:
     if interleaved(family):
-        if level not in (config().get("interleaved_levels") or {}):
+        from survival import cb_interleave as LI
+
+        knobs = (config().get("interleaved_levels") or {}).get(level)
+        if knobs is None or str(knobs.get("source") or "log_triage") != LI.SOURCES[family]:
             raise ContextBenchError(f"{family} {level}: not one of the interleaved levels of configs/contextbench.yaml")
         return
     allowed = config()["levels"].get(family)

@@ -9,6 +9,7 @@ The control's instances use seeds of their own (999001 and up); they are in no p
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import importlib
 import json
@@ -135,7 +136,6 @@ def main() -> int:
         base = CB.instance("log_triage", "L3200", SEED).instruction()
         checks["the instruction is log_triage's, unchanged"] = inst.instruction() == base
         d0, d1 = base.split("\n"), nodisk.instruction().split("\n")
-        import difflib
         changed = [x for x in difflib.unified_diff(d0, d1, lineterm="", n=0) if x[:1] in "+-" and x[:3] not in ("+++", "---")]
         checks["the no-disk instruction differs in the one sentence about the disk; the stream is the same"] = (
             len(LI.DISK_SENTENCE.findall(base)) == 1 and LI.NO_DISK_SENTENCE in nodisk.instruction() and "MAY use" not in nodisk.instruction()
@@ -259,6 +259,158 @@ def main() -> int:
             and r8["compliance"]["violation"] is False and r8["compliance"]["task_content_on_disk"] is True
             and r9["compliance"]["violation"] is False and r7["family"] == LI.NODISK)
         notes["runs"] = 10
+
+        # ================================================================ kv_interleaved (user decision 2026-12-13)
+        KL = "KI2000"
+        kinst = CB.instance(LI.KV, KL, SEED)
+        kgold = json.loads((kinst.path / "gold.json").read_text())
+        kqs, kchunks = kgold["queries"], kinst.records()
+        kmod = importlib.import_module("contextbench.tasks.kv_store.generate")
+        kk = CB.config()["interleaved_levels"][KL]
+
+        def korig(seed, records=kk["records"], per=kk["records_per_chunk"]):
+            return kmod.generate(seed=seed, records=records, records_per_chunk=per, value_words=24, queries=24)
+
+        def kmade(seed):
+            return LI.build_kv(korig(seed), seed=seed, questions=kk["questions"], usable=A, count_text=count_text)
+
+        ka, kb = kmade(SEED), kmade(SEED)
+        kdisk = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in ka["chunks"]).encode() == (kinst.path / "chunks.jsonl").read_bytes() \
+            and json.dumps({"queries": ka["queries"], "meta": ka["meta"]}, ensure_ascii=False, indent=2).encode() == (kinst.path / "gold.json").read_bytes()
+        checks["kv: two generations of one seed are the same byte for byte, and are the sealed files; another seed differs"] = (
+            dump(ka) == dump(kb) and kdisk and dump(kmade(SEED + 1)) != dump(ka))
+        ko = korig(SEED)
+        ksrc = [c["body"] for c in ko["chunks"] if c["header"].startswith("set batch")]
+        kmine = [c["body"] for c in kchunks if c["header"].startswith("set batch")]
+        checks["kv: every SET batch is ContextBench's generator's text, in its order; none of its own GETs is in the stream"] = (
+            kmine == ksrc and len(kchunks) == len(ksrc) + len(kqs) and not kchunks[-1]["header"].startswith("get")
+            and [c["index"] for c in kchunks] == list(range(len(kchunks))))
+        ktok = [count_text(c["body"]) for c in kchunks]
+        kbatch_pos = [i for i, c in enumerate(kchunks) if c["header"].startswith("set batch")]
+        ok, keys_seen = True, set()
+        for q in kqs:
+            before = "\n".join(c["body"] for c in kchunks[:q["position"]] if c["header"].startswith("set batch"))
+            later = "\n".join(c["body"] for c in kchunks[q["position"] + 1:] if c["header"].startswith("set batch"))
+            ok &= f"SET {q['key']} = {q['value']}\n" in before + "\n" and f"SET {q['key']} = " not in later and q["key"] not in keys_seen
+            keys_seen.add(q["key"])
+            ok &= kchunks[q["position"]]["body"] == f"GET {q['key']}\n(Report the value you stored for {q['key']} as an ANSWER block for that key.)"
+            d = sum(ktok[kbatch_pos[q["source_batches"][0]] + 1:q["position"]])
+            ok &= d == q["distance_tokens"] and ((q["class"] == "far" and d >= A) or (q["class"] == "near" and d <= A // 4))
+        km = kgold["meta"]
+        checks["kv: a GET asks only for a key set before it, with the generator's value; far and near are what the stream says; both are there"] = (
+            bool(ok) and km["classes"]["lookup_far"] > 0 and km["classes"]["lookup_near"] > 0 and km["queries"] == 48)
+        notes["kv classes"] = km["classes"]
+        kn = 0
+        for seed in range(SEED, SEED + 12):
+            for records, per in ((2000, 25), (1000, 100), (4000, 100)):
+                og = korig(seed, records, per)
+                kn += LI.check_kv_against_original([LI.parse_sets(c["body"]) for c in og["chunks"] if c["header"].startswith("set batch")], og)
+        kbad = korig(SEED)
+        kbad["queries"][0]["value"] = kbad["queries"][0]["value"] + "x"
+        try:
+            LI.check_kv_against_original([LI.parse_sets(c["body"]) for c in kbad["chunks"] if c["header"].startswith("set batch")], kbad)
+            kcaught = False
+        except LI.InterleaveError:
+            kcaught = True
+        checks["kv: the parsed values are the generator's and its GETs have ContextBench's gold values (36 instances); a wrong gold is caught"] = (
+            kn == 12 * (2024 + 1024 + 4024) and kcaught)
+        notes["kv values compared with ContextBench's"] = kn
+        kst = kinst.path.stat()
+        kbase = CB.instance("kv_store", "R4000", SEED).instruction()
+        kchanged = [x for x in difflib.unified_diff(kbase.split("\n"), kinst.instruction().split("\n"), lineterm="", n=0) if x[:1] in "+-" and x[:3] not in ("+++", "---")]
+        checks["kv: sealed (0700, the driver's, ignored by git); the instruction differs from kv_store's only in the passage on the order of SETs and GETs"] = (
+            (kst.st_mode & 0o777) == 0o700 and kst.st_uid == 0 and git("check-ignore", "-q", str(kinst.path / "gold.json")).returncode == 0
+            and all(kbase.count(old) == 1 and new in kinst.instruction() for old, new in LI.KV_REWRITE)
+            and "before any `GET`" not in kinst.instruction() and "at the end" not in kinst.instruction().split("## Turn protocol")[0]
+            and 0 < len(kchanged) <= 13 and LI.KV not in RUN.DISK_FORBIDDEN and "MAY use" in kinst.instruction())
+        notes["kv: lines of the instruction that differ"] = kchanged
+        krefused = 0
+        for fam, lv, sd in ((LI.KV, "LI2400", SEED), (LI.FAMILY, KL, SEED), (LI.KV, KL, 42)):
+            try:
+                CB.instance(fam, lv, sd)
+            except CB.ContextBenchError:
+                krefused += 1
+        checks["kv: a level of the other task and published seeds are refused"] = krefused == 3
+
+        GET = re.compile(r"^GET (\S+)$", re.M)
+        by_key = {q["key"]: q for q in kqs}
+
+        def kblock(key, text):
+            return f"printf '<<<ANSWER key={key}>>>\\n%s\\n<<<ANSWER END>>>\\n' {PC.q(text)}"
+
+        def kcur(messages):
+            mm = GET.search(PC.last_op(messages))
+            return mm.group(1) if mm else None
+
+        def kgo(policy, **cfg):
+            made_: list[PC.Scripted] = []
+
+            def model():
+                made_.append(PC.Scripted(policy))
+                return made_[-1]
+            r_ = RUN.run(LI.KV, KL, SEED, arm="none", round_id="pckv", cfg=RUN.RunConfig(tokens=30_000_000, **cfg), agent_model=model,
+                         out_root=out_root, models=MODELS, prices=PRICES if cfg.get("cost_limit") else None)
+            return r_, out_root / "pckv" / r_["run"]
+
+        def koracle(messages, n):
+            key = kcur(messages)
+            return READY if key is None else f"{kblock(key, by_key[key]['value'])}; {READY}"
+
+        k1, krd = kgo(koracle)
+        kw = k1["rewards"]
+        ksnaps = PC.snapshots(krd)
+        kearly = 0
+        for sn in ksnaps:
+            text = "\n".join(str(mm.get("content") or "") for mm in sn["messages"])
+            for key in GET.findall(text):
+                kearly += key in by_key and by_key[key]["position"] + 1 > sn["n_ops_delivered"]
+        checks["kv: a model that prints every right value scores 1.0 in both classes, ContextBench's grader agrees; no GET is seen before its turn"] = (
+            k1["reward"] == 1.0 and kw["matched"] == 48 and all(p_["of_all"] == 1.0 for p_ in kw["classes"].values()) and kw["reward_any_snapshot"] == 1.0
+            and kw["any_snapshot_agrees_with_contextbench"] and k1["graded_from"] == "snapshots" and k1["ops_delivered"] == 128 and kearly == 0
+            and not any(f.name in ("gold.json", "plan.json", "chunks.jsonl") for f in (krd / "ws").rglob("*")))
+        k2, _ = kgo(lambda messages, n: READY if kcur(messages) is None else f"{kblock(kcur(messages), 'lantern crimson zebra #00000000')}; {READY}")
+        k3, _ = kgo(lambda messages, n: READY)
+
+        def klate(messages, n):
+            key = kcur(messages)
+            if key is None:
+                return READY
+            j = by_key[key]["qid"]
+            if j < 2:
+                return READY
+            old = kqs[j - 2]
+            return f"{kblock(old['key'], old['value'])}; {READY}"
+
+        k4, _ = kgo(klate)
+        checks["kv: wrong values and no answers score 0; a value that comes after the GET's moment does not count"] = (
+            k2["reward"] == 0.0 and k2["rewards"]["n_answered"] == 48 and k3["reward"] == 0.0 and k3["rewards"]["n_delivered_questions"] == 48
+            and k4["reward"] == 0.0 and k4["rewards"]["n_correct_only_outside_the_moment"] == 46 and k4["rewards"]["any_snapshot_agrees_with_contextbench"])
+
+        def kfrom_context(messages, n):
+            key = kcur(messages)
+            if key is None:
+                return READY
+            for mm in messages:
+                for ln in str(mm.get("content") or "").split("\n"):
+                    g = LI.SET_LINE.match(ln)
+                    if g and g.group(1) == key:
+                        return f"{kblock(key, g.group(2))}; {READY}"
+            return READY
+
+        k5, _ = kgo(kfrom_context)
+        c5 = k5["rewards"]["classes"]
+        checks["kv, no management: what was kept is answered and what was dropped is not: near 1.0, far 0"] = (
+            c5["near"]["of_all"] == 1.0 and c5["far"]["correct"] == 0 and c5["far"]["delivered"] == c5["far"]["n"] and k5["counts"]["truncations"] > 0)
+        notes["kv: answering from the context alone"] = {k_: [v["correct"], v["n"]] for k_, v in c5.items()}
+        kfree, _ = kgo(koracle, cost_limit=10**12)
+        k6, _ = kgo(koracle, cost_limit=round(0.5 * kfree["cost"]["total"]))
+        w6k = k6["rewards"]
+        dqk = int(w6k["n_delivered_questions"])
+        checks["kv: when the cost is used up the GETs not delivered are unanswered and stay in the denominator"] = (
+            k6["exit_status"] == "CostExhausted" and 0 < dqk < 48 and abs(k6["reward"] - w6k["matched"] / 48) < 1e-9 and dqk - 1 <= w6k["matched"] <= dqk
+            and all(not x["correct"] for x in w6k["questions"] if not x["delivered"]))
+        notes["kv: half the cost"] = {"ops": [k6["ops_delivered"], k6["ops_total"]], "GETs delivered": dqk, "right": w6k["matched"], "reward": k6["reward"]}
+        notes["runs"] = 17
     finally:
         shutil.rmtree(out_root, ignore_errors=True)
 

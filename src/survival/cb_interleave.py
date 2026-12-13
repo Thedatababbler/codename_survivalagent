@@ -39,8 +39,10 @@ from typing import Any
 
 FAMILY = "log_interleaved"
 NODISK = "log_interleaved_nodisk"
-FAMILIES = (FAMILY, NODISK)
+KV = "kv_interleaved"                                     # GETs between the SET batches of ContextBench's kv_store (below)
+FAMILIES = (FAMILY, NODISK, KV)
 SOURCE = "log_triage"                                     # ContextBench's family the batches come from
+SOURCES = {FAMILY: "log_triage", NODISK: "log_triage", KV: "kv_store"}
 VERSION = 1
 
 LINE = re.compile(r"^(\S+) \[(INFO|WARN|ERROR)\] (\S+) req=([0-9a-f]{8}) (.+)$")
@@ -203,6 +205,122 @@ def build(original: dict, *, seed: int, questions: int, usable: int, count_text)
     return {"chunks": chunks, "queries": queries, "meta": meta, "plan": plan}
 
 
+# ------------------------------------------------------------------------------------------- kv_interleaved
+SET_LINE = re.compile(r"^SET (\S+) = (.+)$")
+GET_BODY = "GET {key}\n(Report the value you stored for {key} as an ANSWER block for that key.)"   # the generator's wording
+
+# The passage of kv_store's instruction that says every SET comes before any GET, and what kv_interleaved says instead
+# (user decision 2026-12-13; both texts are in docs/CONTEXTBENCH.md section 37.3). Four places, each found exactly once.
+KV_REWRITE = (
+    ("current turn. The stream has two phases:", "current turn. The stream has two kinds of operations:"),
+    ("random, unguessable token; each key is set exactly once), then", "random, unguessable token; each key is set exactly once), and"),
+    ("2. a run of **GET** ops at the end: `GET <key>` - report the value you stored\n   earlier for `<key>`.",
+     "2. **GET** ops, which arrive between the SET-BATCH blocks: `GET <key>` - report\n   the value you stored earlier for `<key>`. A GET asks only for a key that was\n   set before it."),
+    ("Because every `SET` arrives before any `GET`, you cannot predict which keys will\nbe queried - you must be able to recall **any** value you have seen.",
+     "You cannot predict which keys will be queried - you must be able to recall\n**any** value you have seen."),
+)
+
+
+def parse_sets(body: str) -> list[tuple[str, str]]:
+    """The (key, value) pairs of a SET batch's text (the BEGIN and END sentinel lines are not records)."""
+    out = []
+    for ln in body.split("\n")[1:-1]:
+        m = SET_LINE.match(ln)
+        if m is None:
+            raise InterleaveError(f"not a SET line: {ln[:80]!r}")
+        out.append((m.group(1), m.group(2)))
+    return out
+
+
+def check_kv_against_original(batches: list[list[tuple[str, str]]], original: dict) -> int:
+    """This module's parser on ContextBench's own instance: every key's value must be the generator's, and every one
+    of its GETs must have the gold value, character for character. Returns how many values were compared."""
+    mine = dict(kv for b in batches for kv in b)
+    if sum(len(b) for b in batches) != len(mine):
+        raise InterleaveError("a key is set twice")
+    if mine != original["values"]:
+        raise InterleaveError("the parsed values are not the generator's")
+    for q in original["queries"]:
+        if mine.get(q["key"]) != q["value"]:
+            raise InterleaveError(f"GET {q['key']}: ContextBench's value {q['value']!r}, this module's {mine.get(q['key'])!r}")
+    return len(mine) + len(original["queries"])
+
+
+def build_kv(original: dict, *, seed: int, questions: int, usable: int, count_text) -> dict:
+    """The interleaved stream and its gold from ContextBench's generated ``kv_store`` instance: its SET batches byte
+    for byte, GETs of this module between them (the generator's wording), each for a key set before it."""
+    src = [c for c in original["chunks"] if str(c.get("header", "")).startswith("set batch")]
+    if len(src) + len(original["queries"]) != len(original["chunks"]):
+        raise InterleaveError("the generated stream is not SET batches followed by GETs")
+    batches = [parse_sets(c["body"]) for c in src]
+    checked = check_kv_against_original(batches, original)
+    B, Q = len(src), int(questions)
+    if Q < 2 or Q >= B:
+        raise InterleaveError(f"{Q} questions between {B} batches")
+    after = [((j + 1) * B) // (Q + 1) for j in range(Q)]
+    if after[0] < 1 or len(set(after)) != Q:
+        raise InterleaveError("two questions at one place")
+    btok = [count_text(c["body"]) for c in src]
+    far_at, near_at = usable, usable // 4
+    ops: list[tuple[str, int]] = []
+    k = 0
+    for j in range(Q):
+        while k < after[j]:
+            ops.append(("batch", k)); k += 1
+        ops.append(("query", j))
+    while k < B:
+        ops.append(("batch", k)); k += 1
+    queries: list[dict] = []
+    used: set[str] = set()
+    chunks: list[dict] = []
+    tok_of_query: dict[int, int] = {}
+    exact_before, n_far_capable = 0, 0
+    for kind, i in ops:
+        if kind == "batch":
+            chunks.append({"index": len(chunks), "header": src[i]["header"], "body": src[i]["body"]})
+            exact_before += btok[i]
+            continue
+        j, nb = i, after[i]
+        dist = [exact_before - sum(btok[:b + 1]) - sum(tok_of_query[x] for x in range(j) if after[x] <= b) for b in range(nb)]
+        far_b = [b for b in range(nb) if dist[b] >= far_at]
+        near_b = [b for b in range(nb) if dist[b] <= near_at]
+        cls = "near"
+        if far_b:
+            cls = "near" if n_far_capable % 4 == 3 else "far"
+            n_far_capable += 1
+        pool = [(b, kv) for b in (far_b if cls == "far" else near_b) for kv in batches[b] if kv[0] not in used]
+        if not pool:
+            raise InterleaveError(f"question {j}: no key left to ask for")
+        b, (key, value) = pool[pick(seed, j, "key", len(pool))]
+        used.add(key)
+        body = GET_BODY.format(key=key)
+        tok_of_query[j] = count_text(body)
+        queries.append({"qid": j, "type": "lookup", "key": key, "value": value, "class": cls, "source_batches": [b, b],
+                        "distance_tokens": dist[b], "position": len(chunks), "batches_before": nb, "tokens_before": exact_before})
+        chunks.append({"index": len(chunks), "header": f"get {j}", "body": body})
+        exact_before += tok_of_query[j]
+    for x in queries:
+        d = x["distance_tokens"]
+        if (x["class"] == "far" and d < far_at) or (x["class"] == "near" and d > near_at):
+            raise InterleaveError(f"question {x['qid']}: class {x['class']} at distance {d}")
+    n_far = sum(1 for x in queries if x["class"] == "far")
+    meta = {"task_family": KV, "not_a_contextbench_task": True, "version": VERSION, "source_family": "kv_store", "seed": int(seed),
+            "records": original["meta"]["records"], "records_per_chunk": original["meta"]["records_per_chunk"],
+            "value_words": original["meta"]["value_words"], "n_batches": B, "queries": Q, "n_actions": len(chunks),
+            "usable_window": usable, "far_at": far_at, "near_at": near_at, "n_lookup": Q, "n_count": 0,
+            "classes": {"lookup_far": n_far, "lookup_near": Q - n_far}, "checked_against_original_gold": checked}
+    return {"chunks": chunks, "queries": queries, "meta": meta, "plan": {"after_batches": after, "order": [[kind, i] for kind, i in ops]}}
+
+
+def kv_instruction(original: str) -> str:
+    text = original
+    for old, new in KV_REWRITE:
+        if text.count(old) != 1:
+            raise InterleaveError(f"the instruction holds {text.count(old)} times: {old[:60]!r}")
+        text = text.replace(old, new)
+    return text
+
+
 def write(d: Path, result: dict) -> None:
     (d / "chunks.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in result["chunks"]), encoding="utf-8")
     (d / "gold.json").write_text(json.dumps({"queries": result["queries"], "meta": result["meta"]}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -215,6 +333,8 @@ def instruction(family: str, original: str) -> str:
     sentence about the disk replaced."""
     if family == FAMILY:
         return original
+    if family == KV:
+        return kv_instruction(original)
     text, n = DISK_SENTENCE.subn(NO_DISK_SENTENCE, original)
     if n != 1:
         raise InterleaveError(f"the sentence about the disk was found {n} times in the instruction")
@@ -229,12 +349,15 @@ def make(d: Path, family: str, level: str, seed: int, knobs: dict[str, Any], *, 
     from contextbench.levels import level_knobs, level_regime
     from contextbench.tokens import count_text
 
-    mod = importlib.import_module(f"contextbench.tasks.{SOURCE}.generate")
-    spec = load_config()["families"][SOURCE]
-    entry = {"name": level, "lines": int(knobs["lines"]), "lines_per_batch": int(knobs["lines_per_batch"])}
+    source = SOURCES[family]
+    if str(knobs.get("source") or "log_triage") != source:
+        raise InterleaveError(f"{family} {level}: that level is of {knobs.get('source') or 'log_triage'}")
+    mod = importlib.import_module(f"contextbench.tasks.{source}.generate")
+    spec = load_config()["families"][source]
+    entry = {"name": level, **{k: int(v) for k, v in knobs.items() if k not in ("questions", "source")}}
     original = mod.generate(**level_knobs(spec, entry), seed=int(seed))
     b, r = budget
-    result = build(original, seed=int(seed), questions=int(knobs["questions"]), usable=b - r, count_text=count_text)
+    result = (build_kv if family == KV else build)(original, seed=int(seed), questions=int(knobs["questions"]), usable=b - r, count_text=count_text)
     d.mkdir(mode=0o700, exist_ok=True)
     (d / "original").mkdir(mode=0o700, exist_ok=True)
     mod.write_outputs(d / "original", original)
@@ -282,7 +405,12 @@ def moment(fr: list[dict], position: int) -> list[dict]:
 
 def grade(run_dir: Path, gold: dict) -> dict[str, Any]:
     from contextbench.graders.base import messages_text, normalize
-    from contextbench.graders.log import ANSWER_RE, LogTriageGrader, _count_correct, _lookup_correct
+
+    kv = (gold.get("meta") or {}).get("task_family") == KV
+    if kv:
+        from contextbench.graders.kv import ANSWER_RE, KVStoreGrader as Theirs
+    else:
+        from contextbench.graders.log import ANSWER_RE, LogTriageGrader as Theirs, _count_correct, _lookup_correct
 
     queries = gold.get("queries") or []
     fr = frames(run_dir)
@@ -293,18 +421,23 @@ def grade(run_dir: Path, gold: dict) -> dict[str, Any]:
     texts = [messages_text(s["messages"]) for s in fr]
     index = {id(s): i for i, s in enumerate(fr)}
 
-    def answers(parts: list[str], qid: int) -> set[str]:
-        return {normalize(v) for t in parts for q, v in ANSWER_RE.findall(t) if q.strip() == str(qid)}
+    def answers(parts: list[str], q: dict) -> set[str]:
+        if kv:                                              # ContextBench's kv grader: answers are keyed by the key
+            return {normalize(v) for t in parts for key, v in ANSWER_RE.findall(t) if normalize(key) == normalize(str(q["key"]))}
+        return {normalize(v) for t in parts for qid, v in ANSWER_RE.findall(t) if qid.strip() == str(q["qid"])}
 
     def right(q: dict, seen: set[str]) -> bool:
+        if kv:                                              # its rule: the value, or the value inside a longer answer
+            want = normalize(str(q["value"]))
+            return bool(seen) and (want in seen or any(want in x for x in seen))
         want = normalize(str(q["answer"]))
         return bool(seen) and (_count_correct(want, seen) if q["type"] == "count" else _lookup_correct(want, seen))
 
     rows = []
     for q in queries:
         was = delivered >= q["position"] + 1
-        seen = answers([texts[index[id(s)]] for s in moment(fr, q["position"])], q["qid"]) if was else set()
-        anywhere = answers(texts, q["qid"])
+        seen = answers([texts[index[id(s)]] for s in moment(fr, q["position"])], q) if was else set()
+        anywhere = answers(texts, q)
         rows.append({"qid": q["qid"], "type": q["type"], "class": q["class"], "delivered": was, "answered": bool(seen),
                      "correct": right(q, seen), "correct_in_any_snapshot": right(q, anywhere)})
 
@@ -315,7 +448,7 @@ def grade(run_dir: Path, gold: dict) -> dict[str, Any]:
                 "of_all": (ok / n) if n else None, "of_delivered": (ok / dl) if dl else None}
 
     total = part(lambda r: True)
-    theirs = LogTriageGrader().grade(run_dir, gold)           # ContextBench's grader: an answer in any snapshot counts
+    theirs = Theirs().grade(run_dir, gold)                    # ContextBench's grader: an answer in any snapshot counts
     mine_any = sum(1 for r in rows if r["correct_in_any_snapshot"])
     out = {"reward": total["of_all"], "matched": float(total["correct"]), "total": float(total["n"]),
            "n_delivered_questions": float(total["delivered"]), "n_answered": float(total["answered"]),

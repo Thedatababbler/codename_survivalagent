@@ -8,6 +8,11 @@ of the run directory (which must be clean, at one commit). Costs quota: say the 
 
     python scripts/cb_probe_interleaved.py --root /root/projects/survival-test --family log_interleaved --level LI2400 \
         --tag li1 --seeds 6001 6002 --cap 28000000
+
+The cap is checked before every start, the second try of a lost run included (li1 went over its cap by 218,827 when a
+second try started unchecked, 2026-12-14): what has been used, plus the expected use of every run in flight and of the
+next, must fit. ``--expect-share 0.5=1500000`` sets the expected use of the runs at one share; ``--order seed`` runs
+every share of the first seed before the next seed (default ``share``: every seed at the first share first).
 """
 from __future__ import annotations
 import argparse, json, subprocess, sys, threading, time
@@ -45,22 +50,34 @@ def main() -> int:
     ap.add_argument("--tag", required=True); ap.add_argument("--seeds", type=int, nargs="+", required=True)
     ap.add_argument("--cap", type=int, required=True); ap.add_argument("--free-tokens", type=int, default=4_500_000)
     ap.add_argument("--run-tokens", type=int, default=3_500_000); ap.add_argument("--expect", type=int, default=1_600_000)
+    ap.add_argument("--free-expect", type=int, default=0); ap.add_argument("--expect-share", nargs="*", default=[])
+    ap.add_argument("--order", choices=("share", "seed"), default="share")
     a = ap.parse_args()
+    by_share = {float(k): int(v) for k, v in (x.split("=") for x in a.expect_share)}
+
+    def expected(share: float | None) -> int:
+        return (a.free_expect or a.expect) if share is None else by_share.get(share, a.expect)
     root = Path(a.root)
     log = root / "outputs" / "cb_probe" / a.tag; log.mkdir(parents=True, exist_ok=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(root), text=True).strip()
     if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=str(root), text=True).strip():
         print("the run directory has changes; not started"); return 1
     print(f"COMMIT {head}", flush=True)
-    lock, flying, stop = threading.Lock(), [0], [""]
+    lock, flying, flying_t, stop = threading.Lock(), [0], [0], [""]
 
-    def one(rid: str, group: str, seed: int, limit: int, cap: int) -> dict | None:
+    def one(rid: str, group: str, seed: int, limit: int, cap: int, share: float | None) -> dict | None:
         """One run (made again once when it ends without a result); None when it has no result or the batch stopped."""
         d = root / "outputs" / "cb" / rid
         for attempt in (1, 2):
             have = [r for r in rows(d) if r["seed"] == seed]
             if have:
                 return have[-1]
+            if attempt == 2:
+                with lock:
+                    room = a.cap - used(root, a.tag) - flying_t[0]      # flying_t includes this run's own expectation
+                    if room < 0:
+                        stop[0] = stop[0] or f"token cap: {rid} seed {seed} has no result and a second try does not fit ({used(root, a.tag)} of {a.cap} used)"
+                        return None
             cmd = [sys.executable, str(root / "scripts" / "cb_run.py"), "--round", rid, "--arm", "none" if group == "none" else "evolved",
                    "--tokens", str(cap), "--batch-tokens", str(cap), "--run", f"{a.family}:{a.level}:{seed}"]
             if group != "none":
@@ -89,19 +106,19 @@ def main() -> int:
                 out[i] = one(*j)
             finally:
                 with lock:
-                    flying[0] -= 1
+                    flying[0] -= 1; flying_t[0] -= expected(j[5])
         for i, j in enumerate(jobs):
             while True:
                 with lock:
-                    room = a.cap - used(root, a.tag) - flying[0] * a.expect
+                    room = a.cap - used(root, a.tag) - flying_t[0]
                     if stop[0]:
                         break
-                    if flying[0] < WIDTH and (room >= a.expect or (root / "outputs" / "cb" / j[0] / "runs.jsonl").is_file()):
-                        flying[0] += 1
+                    if flying[0] < WIDTH and (room >= expected(j[5]) or (root / "outputs" / "cb" / j[0] / "runs.jsonl").is_file()):
+                        flying[0] += 1; flying_t[0] += expected(j[5])
                         t = threading.Thread(target=work, args=(i, j)); t.start(); ths.append(t)
                         break
                     if flying[0] == 0:
-                        stop[0] = f"token cap: {used(root, a.tag)} of {a.cap} used; the next run is expected to use about {a.expect}"
+                        stop[0] = f"token cap: {used(root, a.tag)} of {a.cap} used; the next run is expected to use about {expected(j[5])}"
                         break
                 time.sleep(10)
             if stop[0]:
@@ -110,7 +127,7 @@ def main() -> int:
             t.join()
         return out
 
-    free = pool([(f"{a.tag}-free-pi0-s{s}", "pi0", s, 0, a.free_tokens) for s in a.seeds])
+    free = pool([(f"{a.tag}-free-pi0-s{s}", "pi0", s, 0, a.free_tokens, None) for s in a.seeds])
     if stop[0] or any(r is None for r in free):
         print("STOPPED: " + (stop[0] or "no reference run")); return 1
     C = {}
@@ -120,7 +137,8 @@ def main() -> int:
     (log / "plan.json").write_text(json.dumps({"commit": head, "family": a.family, "level": a.level, "C": C, "shares": SHARES,
                                                "limits": {f"{s}-{int(k * 100)}": round(k * C[s]) for s in a.seeds for k in SHARES}}, indent=1))
     print(f"C {json.dumps(C)}", flush=True)
-    jobs = [(f"{a.tag}-{g}-{int(k * 100)}-s{s}", g, s, round(k * C[s]), a.run_tokens) for k in SHARES for s in a.seeds for g in GROUPS]
+    cells = [(k, s) for k in SHARES for s in a.seeds] if a.order == "share" else [(k, s) for s in a.seeds for k in SHARES]
+    jobs = [(f"{a.tag}-{g}-{int(k * 100)}-s{s}", g, s, round(k * C[s]), a.run_tokens, k) for k, s in cells for g in GROUPS]
     pool(jobs)
     if stop[0]:
         print("STOPPED: " + stop[0]); return 1

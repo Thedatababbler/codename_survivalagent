@@ -53,6 +53,22 @@ def main() -> int:
         all(SERVICE.transient(e) for e in (ServiceUnavailableError(), RateLimitError(), http(429), http(503), http(502), http(504), TimeoutError(), ConnectionResetError(),
                                            urllib.error.URLError("refused")))
         and not any(SERVICE.transient(e) for e in (BadRequestError(), http(400), http(500), ValueError("x"), KeyError("x"))))
+    def wrapped(inner: BaseException, outer_status: int = 500) -> Exception:
+        """As litellm raises a refused connection: its own error (status 500) with the client's error as the cause."""
+        class InternalServerError(Exception):
+            status_code = outer_status
+        try:
+            try:
+                raise inner
+            except BaseException as e:
+                raise InternalServerError("Connection error.") from e
+        except InternalServerError as out:
+            return out
+    class APIConnectionError(Exception):
+        pass
+    checks["rule (2026-12-16): an error that wraps a failed connection is tried again (litellm's 500 around the client's APIConnectionError); a 500 around a bad request is not"] = (
+        SERVICE.transient(wrapped(APIConnectionError())) and SERVICE.transient(wrapped(ConnectionRefusedError()))
+        and not SERVICE.transient(wrapped(BadRequestError())) and not SERVICE.transient(wrapped(ValueError("x"))))
     checks["statistics: a failed try is told apart as 429, 503 or other"] = (
         [SERVICE.kind(r) for r in ({"status": 429, "error": "HTTPError"}, {"status": None, "error": "RateLimitError"}, {"status": 503, "error": "x"},
                                    {"status": None, "error": "APIConnectionError"})] == ["429", "429", "503", "other"])

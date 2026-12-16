@@ -39,7 +39,15 @@ def log_to(path: Path | str | None) -> None:
 
 
 def transient(e: BaseException) -> bool:
-    """The service was unavailable or limiting the rate, the connection failed, or the call timed out."""
+    """The service was unavailable or limiting the rate, the connection failed, or the call timed out. An error that
+    wraps one of these is one too (2026-12-16: litellm raises a refused connection as its InternalServerError, with
+    the client's APIConnectionError as the cause)."""
+    seen = 0
+    inner = e.__cause__ or e.__context__
+    while inner is not None and seen < 8:
+        if type(inner).__name__ in NAMES or isinstance(inner, (TimeoutError, ConnectionError)):
+            return True
+        inner, seen = inner.__cause__ or inner.__context__, seen + 1
     status = getattr(e, "status_code", None)
     if isinstance(e, urllib.error.HTTPError):
         return e.code in STATUS

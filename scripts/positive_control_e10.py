@@ -223,6 +223,21 @@ def loop_part(work: Path, checks: dict[str, bool], notes: dict[str, object]) -> 
         not [w for w in words if w in req] and "A1W-I1-R1" in req and "### Files" in req and "looks without a result" in req
         and "a number in every run" in req and "None where the run has none" not in req and "makes the generation void" in req)
     notes["words found in the request"] = [w for w in words if w in req]
+    # ---- a start without a result is counted by what it used (2026-12-16)
+    lost_calls: list = []
+    e_lost, _, _ = evolution("lost", {}, [])
+    def lost_tokens(cid, plevel, seed, known):
+        lost_calls.append((cid, plevel, seed))
+        return (1234, [f"{cid}-{plevel}-{seed}"]) if (cid, seed) == ("c0", 1001) and f"{cid}-{plevel}-{seed}" not in known else (0, [])
+    e_lost.lost_tokens = lost_tokens
+    orig = e_lost.run_batch
+    e_lost.run_batch = lambda cid, sdir, fam, lv, seeds, cap, bc, limits: (orig(cid, sdir, fam, lv, [x for x in seeds if x != 1001], cap, bc, limits)[0], "")
+    before = e_lost.used_tokens()
+    e_lost.batches_cal(1)
+    n_lost = [x for x in e_lost.state["lost"]]
+    checks["a start without a result is counted under the cap by what its ledger says it used (not the expected use), each run directory once"] = (
+        len(n_lost) == 5 and all(x["tokens_counted"] == 1234 for x in n_lost) and e_lost.used_tokens() - before == sum(
+            r["prompt_tokens"] for rs in e_lost.state["combos"]["c0"]["runs"].values() for r in rs) + 5 * 1234)
     drv = (ROOT / "scripts" / "cb_e10.py").read_text(encoding="utf-8")
     checks["the driver makes every run with a cost limit, numeric cost readings and marked branches"] = all(x in drv for x in ('"--numeric-cost"', '"--branches"', '"--cost-limit", str(limit)'))
     checks["the interface and the judging hold no advice"] = not DOC.advice_problems(e_pass.interface) and not DOC.advice_problems(e_pass.system)

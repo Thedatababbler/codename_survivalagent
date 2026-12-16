@@ -138,9 +138,11 @@ call in the combination's runs executes makes the generation void: the combinati
 class E10(E9.E9):
     def __init__(self, out: Path, *, forbidden: list[Path], allowed: list[Path], complete: E6.Complete, run_batch: Any, parent_skills: Path,
                  prices: COST.Prices, models: dict[str, Any], limits: dict[str, Any], settings: dict[str, Any], log: Any = print,
-                 trial: Any = None, resume: str = ""):
+                 trial: Any = None, resume: str = "", lost_tokens: Any = None):
         """``run_batch(cid, skills_dir, family, level, seeds, cap, batch_cap, limits={seed: cost limit})``: the runs of
-        one task (``level``: ``<level>__<limit>``)."""
+        one task (``level``: ``<level>__<limit>``). ``lost_tokens(cid, level, seed, known)``: what the starts of that
+        seed without a result used, as (prompt tokens, their run directories), leaving out those in ``known``; a lost
+        start is counted under the cap by what it used (the user's rule of 2026-12-11); without it, by the expected use."""
         import shutil
 
         from survival import cb_policy as POLICY
@@ -153,6 +155,7 @@ class E10(E9.E9):
             raise ValueError("e10 cannot check its requests without the material it may not show: missing " + (", ".join(missing) or "the list"))
         self.forbidden, self.allowed, self.asked = [Path(p) for p in forbidden], [Path(p) for p in allowed], complete
         self.out, self.run_batch, self.complete, self.log, self.trial = Path(out), run_batch, self.guarded, log, trial
+        self.lost_tokens = lost_tokens
         self.s, self.prices, self.earlier = s, prices, []
         self.own_earlier: list[Path] = []
         self._gdir: Path | None = None
@@ -316,8 +319,15 @@ class E10(E9.E9):
                 c.setdefault(f"{self.spec[t]['level']}:{f['seed']}", []).append(f)
             self.state["handoffs"] += sum(f["note"]["handoffs"] for f in figs)
             self.state["handoffs_failed"] += sum(f["note"]["handoffs_failed"] for f in figs)
-            for _ in range(n_lost):
-                self.state["lost"].append({"combination": cid, "task": t, "tokens_counted": self.expect(self.spec[t]["level"])})
+            if self.lost_tokens is not None:
+                known = {d for x in self.state["lost"] for d in x.get("runs", [])}
+                for seed in todo[t]:
+                    n, dirs = self.lost_tokens(cid, self.spec[t]["level"], seed, known)
+                    if dirs:
+                        self.state["lost"].append({"combination": cid, "task": t, "seed": seed, "runs": dirs, "tokens_counted": int(n)})
+            else:
+                for _ in range(n_lost):
+                    self.state["lost"].append({"combination": cid, "task": t, "tokens_counted": self.expect(self.spec[t]["level"])})
             for f in figs:
                 if f["note"].get("replies_longer_than_reserved"):
                     self.state.setdefault("long_replies", []).append({"combination": cid, "task": t, "run": f["run"], "seed": f["seed"],

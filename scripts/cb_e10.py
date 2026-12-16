@@ -113,9 +113,23 @@ def main() -> int:
         dirs = sorted(d for rd in RUN.OUT.glob(f"{out.name}-{parent}-*") for d in rd.glob("r*") if (d / POLICY.SAMPLES).is_file())
         return TRIAL.run(sources, changed, TRIAL.load(dirs))
 
+    def lost_tokens(cid: str, plevel: str, seed: int, known: set) -> tuple[int, list[str]]:
+        """The prompt tokens booked in the ledgers of this seed's run directories that have no result."""
+        n, dirs = 0, []
+        for d in sorted((RUN.OUT / f"{out.name}-{cid}-{plevel}-s{seed}").glob("r*")):
+            if (d / "result.json").is_file() or str(d) in known:
+                continue
+            try:
+                ev = json.loads((d / "ledger.json").read_text()).get("events", [])
+            except (OSError, ValueError):
+                ev = []
+            n += sum(int(e.get("prompt_tokens") or 0) for e in ev if e.get("event") == "charge")
+            dirs.append(str(d))
+        return n, dirs
+
     evo = E10.E10(out, forbidden=globbed(cfg["evolver_may_not_read"], "what the evolver may not read"), allowed=[ROOT / p for p in cfg["pi0_files"]],
                   complete=complete, run_batch=run_batch, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s,
-                  trial=trial, resume=a.resume)
+                  trial=trial, resume=a.resume, lost_tokens=lost_tokens)
     print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": models, "evolver": cfg["evolver"]["model"]}), flush=True)
     base = evo.baseline()
     print("BASELINE " + json.dumps(base), flush=True)

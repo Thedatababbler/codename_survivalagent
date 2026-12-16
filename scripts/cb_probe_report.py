@@ -12,26 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from orchestra.sandbox import breach as B  # noqa: E402
 
-READERS = {"grep", "awk", "sed", "cat", "head", "tail", "wc", "cut", "sort", "uniq", "rg", "python", "python3", "tr", "paste", "jq", "nl", "less"}
-
-
-def kind_of(command: str) -> str:
-    """write: the command puts something into a file (a redirection to a file, tee); look: it reads a file with a
-    text tool and writes none; other."""
-    write = look = False
-    for toks in B._shell_commands(command):
-        for i, t in enumerate(toks):
-            if t in B._REDIRECTS and i + 1 < len(toks) and not toks[i + 1].startswith(("/dev/", "&")):
-                write = True
-        words = [t for t in toks if t not in B._REDIRECTS]
-        if not words:
-            continue
-        prog = os.path.basename(words[0])
-        if prog == "tee":
-            write = True
-        elif prog in READERS and any(not w.startswith("-") and re.search(r"[\w-]+\.(log|txt|tsv|csv|json|jsonl|db|dat|md)$|^[\w./-]*(log|store|kv|data|batch)[\w./-]*$", w) for w in words[1:]):
-            look = True
-    return "write" if write else ("look" if look else "other")
+from survival.cb_files import kind_of  # noqa: E402,F401  (2026-12-16: moved to src/survival/cb_files.py)
 
 
 def main() -> int:

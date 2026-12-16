@@ -71,6 +71,8 @@ def main() -> int:
     ap.add_argument("--no-handoff", action="store_true", help="with --handoff: the unified interface without sub-agents")
     ap.add_argument("--diagnostic-rewrite-without-subagent", action="store_true",
                     help="a diagnostic group only: a handoff that starts no sub-agent may rewrite the context and is counted as a handoff")
+    ap.add_argument("--numeric-cost", action="store_true", help="e10: the run needs a cost limit; every cost reading of the functions is a number")
+    ap.add_argument("--branches", action="store_true", help="e10: the functions' branches are marked and recorded")
     ap.add_argument("--lost-goes-on", action="store_true",
                     help="with --parallel: a run that ended without a result is reported (LOST) and the other runs of the batch are still made")
     ap.add_argument("--rep-offset", type=int, default=0, help=argparse.SUPPRESS)
@@ -99,7 +101,7 @@ def main() -> int:
         r = RUN.run(fam, lv, seed, arm=a.arm, round_id=a.round,
                     cfg=RUN.RunConfig(tokens=cap, seconds=a.seconds, handoff=a.handoff, cost_limit=a.cost_limit, max_folds=a.max_folds,
                                       max_handoffs=a.max_handoffs, allow_fold=not a.no_fold, allow_handoff=not a.no_handoff,
-                                      rewrite_without_subagent=a.diagnostic_rewrite_without_subagent),
+                                      rewrite_without_subagent=a.diagnostic_rewrite_without_subagent, numeric_cost=getattr(a, "numeric_cost", False), branches=getattr(a, "branches", False)),
                     agent_model=agent_model, complete=complete, skills=skills, skills_id="" if a.arm == "none" else a.skills_id,
                     rep=rep, models={"executor": name, "summary": name}, prices=COST.load() if priced else None)
         run_dir = RUN.OUT / a.round / r["run"]
@@ -202,7 +204,8 @@ def parallel(a, jobs) -> int:
                    "--skills-id", a.skills_id, "--rep-offset", str(rep), *(["--handoff"] if a.handoff else []),
                    "--cost-limit", str(a.cost_limit), "--max-folds", str(a.max_folds), "--max-handoffs", str(a.max_handoffs),
                    *(["--no-fold"] if a.no_fold else []), *(["--no-handoff"] if a.no_handoff else []),
-                   *(["--diagnostic-rewrite-without-subagent"] if a.diagnostic_rewrite_without_subagent else [])]
+                   *(["--diagnostic-rewrite-without-subagent"] if a.diagnostic_rewrite_without_subagent else []),
+                   *(["--numeric-cost"] if getattr(a, "numeric_cost", False) else []), *(["--branches"] if getattr(a, "branches", False) else [])]
             running.append({"proc": subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT)),
                             "spec": (fam, lv, seed, rep), "cap": cap, "log": log})
             print(f"started {fam}:{lv} rep {rep} with cap {cap} (pid {running[-1]['proc'].pid})", flush=True)

@@ -76,6 +76,7 @@ started and no workspace code may be run in this project. Section format of rule
 - 进化 e8（2026-12-06，`docs/CONTEXTBENCH.md` §31.17）：父代是统一接口下的 π_0，循环沿用 e7（`src/survival/cb_e8.py`，正对照 `scripts/positive_control_e8.py`）。**进化者的输入里不得出现**固定交接规则、固定组的代码与结果、e6 的 g01、e7 的提案、e4 的 g03；每次请求发出前由程序检查（`cb_e8.leaks`），不要绕过，也不要把这些材料或它们的结果写进 `configs/cb_evolution_e8.json`。复核脚本 `scripts/cb_recheck.py`（花额度）。
 - 模型调用的重试（2026-12-11，`docs/CONTEXTBENCH.md` §34.2）：总结、执行者、子智能体三条路径用同一套规则（`src/survival/service.py`：服务不可用、连接错误、超时才重试，最多 8 次）；每次失败的尝试写进运行目录的 `service_retries.jsonl`。改了这部分或 `scripts/cb_sets.py` 的丢失运行、交替、暂停探测，先跑 `scripts/positive_control_service.py`。
 - 穿插日志查询（2026-12-12，`docs/CONTEXTBENCH.md` §35）：`log_interleaved` 与 `log_interleaved_nodisk`（`src/survival/cb_interleave.py`，档位 `LI2400`）**不是 ContextBench 的任务**：日志批来自原生成器，问题的位置、问题与答案是我们的；结果不与论文、也不与原题的结果比较。已实现并通过正对照，**没有运行过**（探测取消，2026-12-13）；`log_interleaved_nodisk` 的任务说明里仍有引导写盘的字样，启用前必须一并修改。改了这部分先跑 `scripts/positive_control_interleave.py`，再跑 ContextBench 的两个正对照。
+- 进化 e10（2026-12-16，`docs/CONTEXTBENCH.md` §38）：父代 π_0，四种任务（对进化者叫 A–D）、两档上限（3×C、0.5×C，C 由 π_0 在上限 10⁹ 下跑 2 次取均值）。代码 `src/survival/cb_e10.py`，驱动 `scripts/cb_e10.py`，正对照 `scripts/positive_control_e10.py`。每次运行都带 `--numeric-cost`（成本读数永远是数，没有"无上限"的状态）与 `--branches`（分支记录；与 π_0 不同的函数里有未执行的分支，该代作废）。不得使用 K8-C60、2001 以上的种子。
 - 运行：`scripts/cb_run.py`。花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。
 
 ## 本地栈：折叠与交接（2026-12-02 起，分支 `local-handoff`）

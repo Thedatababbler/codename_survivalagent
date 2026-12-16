@@ -83,6 +83,9 @@ class RunConfig:
     rewrite_without_subagent: bool = False  # diagnostic only (2026-12-11): a handoff that starts no sub-agent may rewrite, and is counted
     output_grant: int = 0                # what is reserved for the reply of an executor call (the program's own count); 0: the
                                          # task's figure in configs/contextbench.yaml (`output_grant`, measured per task)
+    # 2026-12-16 (e10; docs/CONTEXTBENCH.md section 38). With the defaults a run is what it was before.
+    numeric_cost: bool = False           # the run must have a cost limit, and every cost reading of the functions' state is a number
+    branches: bool = False               # the skill's functions run with their branches marked; the result records which ran
 
     def constrained(self) -> bool:
         return bool(self.cost_limit or self.max_folds or not self.allow_fold or not self.allow_handoff)
@@ -344,6 +347,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
             prices.of(models.get(who, ""))             # a model without a price: the run does not start
     if (skills is None) != (arm == "none"):
         raise ValueError("the arm `none` runs without skills; every other arm needs a skill set")
+    if cfg.numeric_cost and not cfg.cost_limit > 0:
+        raise ValueError("a run whose cost readings are numbers needs a cost limit (a number it never reaches, where the run is not to be limited)")
     if cfg.cost_limit and prices is None:
         raise COST.PriceError("a run with a cost limit needs the price list (every call is checked against it)")
     if cfg.cost_limit:
@@ -448,6 +453,12 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     def figures(a: Any) -> dict[str, Any]:
         """The cost figures of the functions' state; ``cost_left`` is None in a run without a hard limit on cost."""
         names = sorted({v for v in models.values() if v} | (set(spawner.models().values()) | {sub_client.role("subagent").model} if spawner else set()))
+        if cfg.numeric_cost:                             # e10: no reading of cost is ever empty (there is always a limit)
+            out = {"cost_used": COST.shown(book.units() + (sub_units() if spawner else 0)), "cost_left": COST.shown(max(0, budget.left())),
+                   "step_cost": a.step_cost()}
+            empty = [k for k, v in out.items() if not isinstance(v, (int, float)) or isinstance(v, bool)]
+            if empty:
+                raise RuntimeError("a cost reading of the functions' state is not a number: " + ", ".join(empty))
         return {"prices": prices.public(names) if prices is not None else {}, "cost_used": COST.shown(book.units() + (sub_units() if spawner else 0)),
                 "cost_left": None if budget is None else COST.shown(max(0, budget.left())), "step_cost": a.step_cost(),
                 "models": {**models, **({"subagent": sub_client.role("subagent").model, "subagent_models": spawner.models()} if spawner else {})},
@@ -459,7 +470,8 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
     policy = (POLICY.Policy(skills, instruction=instruction, run_dir=run_dir, summarizer=summarizer, kept=skept, spawner=spawner,
                             max_handoffs=(cfg.max_handoffs or int(handoff_settings().get("max_handoffs") or 0)) if (cfg.handoff and cfg.allow_handoff) else 0,
                             figures=figures if prices is not None else None,
-                            rewrite_without_subagent=bool(cfg.rewrite_without_subagent and cfg.handoff and cfg.allow_handoff))
+                            rewrite_without_subagent=bool(cfg.rewrite_without_subagent and cfg.handoff and cfg.allow_handoff),
+                            branches=cfg.branches)
               if skills is not None else None)
     agent = StreamAgent(SERVICE.wrap_model(agent_model(), "executor"), env, source=source, logs_dir=logs, arm=arm, planner=planner, ledger=ledger,
                         memory_file=has_memory_file(family, arm), policy=policy,
@@ -559,7 +571,10 @@ def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: Run
               "compaction_series": {"first": [x.get("first") for x in skept], "resummary": [x.get("resummary") for x in skept],
                                     "summary_share": list(policy.summary_shares) if policy is not None else [],
                                     "summarize_at_limit": summaries_at_limit(run_dir / "summaries.jsonl")},
-              "config": cfg.__dict__, "contextbench_commit": CB.config()["commit"], "wall_seconds": round(time.time() - t0, 1)}
+              # the two settings of 2026-12-16 stand in the record only when they are set (the golden replay compares it)
+              "config": {k: v for k, v in cfg.__dict__.items() if k not in ("numeric_cost", "branches") or v},
+              **({"branches": policy.record_branches() if policy is not None else {}} if cfg.branches else {}),
+              "contextbench_commit": CB.config()["commit"], "wall_seconds": round(time.time() - t0, 1)}
     (run_dir / "result.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
     (run_dir / "digest.json").write_text(json.dumps(digest(result), indent=1, default=str), encoding="utf-8")
     return result

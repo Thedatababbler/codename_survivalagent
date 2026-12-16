@@ -1,0 +1,49 @@
+{
+ "_comment": "Evolution e10 (user decision 2026-12-16; docs/survival_local_handoff.md section 29; docs/CONTEXTBENCH.md section 38). Parent pi_0 (configs/cb_skills_pi0); the evolver's history starts empty; kinds named A-D to it. Items: A1 needle_retention K6-C36 seed 1001, A2 needle_retention K8-C48 seed 1001, B sudoku_sketchpad t100 seeds 1001-1002, C log_interleaved LI2400 and D kv_interleaved KI2000 (the two variants of section 35/37, not ContextBench tasks): their evolution seeds are 1001-1002 (listed apart in `variant_seeds`; not the probes' 6001-6002, not the test's from 4001). Two cost limits per instance: W = 3 x C, T = 0.5 x C; C = the mean cost of two runs of pi_0 under a limit never reached (`unlimited_cost`). Only cost is a hard limit: compactions have the program's pool, handoffs 1000. `expect`: prompt tokens of one run (with its summaries) measured before: K6-C36 and K8-C48 from e9's enough-budget and test runs, t100 the same, LI2400 and KI2000 from the probes li1 and ki1. `run_tokens`: a run's safety cap, about 3.2 x the tokens of a run without a limit (a W run may spend up to 3 x C). `max_tokens`: e10's cap of 350M (user decision 2026-12-16). Not to be used: K8-C60, seeds from 2001 up.",
+ "settings": {
+  "items": {
+   "A1": {"family": "needle_retention", "level": "K6-C36", "seeds": [1001], "kind": "A", "run_tokens": 2600000, "expect": {"C": 800000, "W": 800000, "T": 420000}},
+   "A2": {"family": "needle_retention", "level": "K8-C48", "seeds": [1001], "kind": "A", "run_tokens": 3500000, "expect": {"C": 1100000, "W": 1100000, "T": 720000}},
+   "B": {"family": "sudoku_sketchpad", "level": "t100", "seeds": [1001, 1002], "kind": "B", "run_tokens": 7700000, "expect": {"C": 2400000, "W": 2400000, "T": 1200000}},
+   "C": {"family": "log_interleaved", "level": "LI2400", "seeds": [1001, 1002], "kind": "C", "run_tokens": 10000000, "expect": {"C": 3100000, "W": 3100000, "T": 1400000}},
+   "D": {"family": "kv_interleaved", "level": "KI2000", "seeds": [1001, 1002], "kind": "D", "run_tokens": 7700000, "expect": {"C": 2400000, "W": 2400000, "T": 1100000}}
+  },
+  "variant_seeds": {"log_interleaved": [1001, 1002], "kv_interleaved": [1001, 1002]},
+  "tiers": {"W": 3.0, "T": 0.5},
+  "calibration_reps": 2,
+  "unlimited_cost": 1000000000.0,
+  "max_handoffs": 1000,
+  "baseline_reps": 2,
+  "gate_margin": 0.03,
+  "task_drop": 0.05,
+  "spend_cost_slack": 0.05,
+  "patience": 5,
+  "invalid_patience": 3,
+  "fallback_share": 0.2,
+  "handoff_min": 4,
+  "side_by_side": 4,
+  "max_tokens": 350000000
+ },
+ "models": {"executor": "gpt-5.6-luna", "summary": "gpt-5.6-luna"},
+ "evolver": {"backend": "proxy", "model": "gpt-6.2-sol", "tokenizer": "tiktoken:o200k_base", "sampling": {}, "max_output_tokens": 16000},
+ "evolver_may_not_read": [
+  "configs/cb_handoff_rule",
+  "configs/cb_skills_both",
+  "configs/cb_skills_handoff_only",
+  "configs/cb_skills_e6_g01",
+  "configs/cb_skills_g03",
+  "configs/cb_skills_e8_g02",
+  "configs/cb_skills_e9_g05",
+  "configs/cb_skills_e9_g08",
+  "configs/cb_skills_e9_g08_nospawn",
+  "configs/cb_skills_informed",
+  "configs/cb_skills_manual",
+  "outputs/cb_evo/e7/combos",
+  "outputs/cb_evo/e8/combos",
+  "outputs/cb_evo/e9/combos",
+  "outputs/cb_evo/e7/generations/*/evolver_reply_*.txt",
+  "outputs/cb_evo/e8/generations/*/evolver_reply_*.txt",
+  "outputs/cb_evo/e9/generations/*/evolver_reply_*.txt"
+ ],
+ "pi0_files": ["configs/cb_skills_pi0", "configs/cb_policy_pi0"]
+}

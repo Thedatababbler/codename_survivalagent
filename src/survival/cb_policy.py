@@ -382,10 +382,13 @@ class Child:
     """The sandboxed process of one run's functions. ``open_builtins`` and ``trace`` are for the checks of section 9
     only (the sandbox as the last line of defence; the system-call record)."""
 
-    def __init__(self, sources: dict[str, str], work: Path, *, open_builtins: bool = False, trace: Path | None = None):
+    def __init__(self, sources: dict[str, str], work: Path, *, open_builtins: bool = False, trace: Path | None = None, branches: bool = False):
+        """``branches`` (e10): the functions' branches are marked; ``blocks`` holds them after the start, ``hit`` the
+        blocks the last call executed (also when it failed)."""
         from orchestra.sandbox.guard import assert_confined_launch
 
         self.sources, self.work, self.open_builtins, self.trace = dict(sources), Path(work), open_builtins, trace
+        self.branches, self.blocks, self.hit = bool(branches), {}, []
         self.work.mkdir(parents=True, exist_ok=True)
         pol = SB.write_policy(child_policy(), self.work / "sandbox_policy.json")
         self.env = SB.launcher_env({"PATH": "/usr/bin:/bin", "LD_PRELOAD": str(SB.ensure_netguard()),
@@ -404,11 +407,14 @@ class Child:
                                      cwd="/", env=self.env, close_fds=True)
         self.buf = b""
         self.starts += 1
-        self._send({"op": "load", "sources": self.sources, "memory_mb": MEMORY_MB, "open_builtins": self.open_builtins})
+        self._send({"op": "load", "sources": self.sources, "memory_mb": MEMORY_MB, "open_builtins": self.open_builtins,
+                    **({"branches": True} if self.branches else {})})
         ans = self._read(time.monotonic() + 60)
         if ans.get("op") != "loaded":
             self.stop()
             raise Failure("load", str(ans.get("text") or ans.get("op"))[:200])
+        if self.branches:
+            self.blocks = {k: [str(x) for x in v] for k, v in (ans.get("blocks") or {}).items()}
 
     def stop(self) -> None:
         if self.proc is not None:
@@ -464,6 +470,7 @@ class Child:
         the next call starts a new one."""
         if self.proc is None or self.proc.poll() is not None:
             self.start()
+        self.hit = []
         try:
             self._send({"op": "call", "fn": fn, "args": args})
             left = timeout
@@ -483,10 +490,12 @@ class Child:
                         failed = failed or f
                         self._send({"op": "tool_error", "text": f.kind})
                 elif op == "result":
+                    self.hit = [str(x) for x in msg.get("hit") or []] if self.branches else []
                     if failed is not None:
                         raise failed
                     return msg.get("value"), msg.get("scratch")
                 elif op == "error":
+                    self.hit = [str(x) for x in msg.get("hit") or []] if self.branches else []
                     if failed is not None:
                         raise failed
                     raise Failure(str(msg.get("kind") or "exception"), str(msg.get("text") or "")[:200])
@@ -505,7 +514,7 @@ class Policy:
     def __init__(self, skills: Any, *, instruction: str, run_dir: Path, summarizer: Any = None,
                  kept: list[dict[str, float | None]] | None = None, sandboxed: bool = True,
                  open_builtins: bool = False, trace: Path | None = None, spawner: Any = None, max_handoffs: int = 0,
-                 figures: Callable[[Any], dict[str, Any]] | None = None, rewrite_without_subagent: bool = False):
+                 figures: Callable[[Any], dict[str, Any]] | None = None, rewrite_without_subagent: bool = False, branches: bool = False):
         """``spawner``: what runs a sub-agent (``survival.cb_sub.Spawner``); None in a run that does not hand off.
         ``figures(agent)``: the cost figures of the state (``survival.cb_run``); None in a run without a price list."""
         self.pi0_sources = pi0_sources()                 # verified against the lock at the start of every run
@@ -525,7 +534,8 @@ class Policy:
         self.log = self.run_dir / "policy_log.jsonl"
         if trace is None and TRACE_DIR is not None:
             trace = Path(TRACE_DIR) / f"{self.run_dir.name}.strace"
-        self.child = Child(self.sources, self.run_dir / "policy", open_builtins=open_builtins, trace=trace) if sandboxed else None
+        self.child = Child(self.sources, self.run_dir / "policy", open_builtins=open_builtins, trace=trace, branches=branches) if sandboxed else None
+        self.branch_hits: dict[str, dict[str, int]] = {}  # e10: per function, the calls that executed each block
         self.local = None if sandboxed else CHILD.load(self.sources)
         self.scratch: dict[str, Any] = {}                # one per run, empty at its start
         self.handed: list[dict[str, Any]] = []           # one entry per handoff that started a sub-agent (2026-12-04)
@@ -605,7 +615,13 @@ class Policy:
         """The candidate's function; raises ``Failure``. The scratch it returns is kept only when it passes."""
         self.calls[fn] += 1
         if self.child is not None:
-            value, scratch = self.child.call(fn, args, tool, TIMEOUT[fn])
+            try:
+                value, scratch = self.child.call(fn, args, tool, TIMEOUT[fn])
+            finally:
+                if self.child.branches:
+                    got = self.branch_hits.setdefault(fn, {})
+                    for k in self.child.hit:
+                        got[k] = got.get(k, 0) + 1
         else:
             try:
                 value, scratch = CHILD.call(self.local[fn], fn, json.loads(json.dumps(args)), tool or _no_tool)
@@ -944,6 +960,19 @@ class Policy:
         return {"calls": dict(self.calls), "fallbacks": len(self.fallbacks), "fallback_reasons": reasons,
                 "summary_share": {"n": len(sh), "mean": round(sum(sh) / len(sh), 4), "max": max(sh)} if sh else None,
                 "summarize_calls": self.summarize_calls, "process_starts": self.child.starts if self.child is not None else 0}
+
+    def record_branches(self) -> dict[str, Any]:
+        """e10: per function of the skill, every marked block with the number of calls that executed it (0: never), and
+        the source line it begins on. Only in a run whose branches are marked."""
+        if self.child is None or not self.child.branches:
+            return {}
+        out = {}
+        for fn in ALL:                                   # the marks as the process makes them (parsed here, nothing run)
+            marks = self.child.blocks.get(fn) or CHILD.marked(self.sources[fn])[1]
+            lines = self.sources[fn].splitlines()
+            hits = self.branch_hits.get(fn, {})
+            out[fn] = {m: {"calls": hits.get(m, 0), "line": lines[int(m.split(":")[0]) - 1].strip()[:120]} for m in marks}
+        return out
 
     def record_new(self) -> dict[str, Any]:
         """The figures of the two functions of 2026-12-02 (kept apart from ``record``, which the golden replay compares)."""

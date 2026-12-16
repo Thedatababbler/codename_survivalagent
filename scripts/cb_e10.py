@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Evolution e10 (docs/survival_local_handoff.md section 29; docs/CONTEXTBENCH.md section 38). SPENDS quota.
+
+    python scripts/cb_e10.py --out outputs/cb_evo/e10 [--baseline-only] [--max-generations N] [--resume "<why>"]
+
+First pi_0 measures C on every instance (two runs under a cost limit never reached), then its baseline under the two
+limits (3 x C and 0.5 x C), then generations until a stop rule (src/survival/cb_e10.py). Every run is made with a
+cost limit, numeric cost readings and marked branches. Runs from a fixed commit (``<out>/commit.json``); taken up
+again with the same command: runs that have results are kept.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import cb_e7 as DRIVER  # noqa: E402
+from adamas_unit.model import load_env  # noqa: E402
+from orchestra.sandbox import breach  # noqa: E402
+from orchestra.sandbox.guard import require_sandbox  # noqa: E402
+from survival import cb as CB  # noqa: E402
+from survival import cb_e10 as E10  # noqa: E402
+from survival import cb_policy as POLICY  # noqa: E402
+from survival import cb_run as RUN  # noqa: E402
+from survival import cb_trial as TRIAL  # noqa: E402
+from survival import cost as COST  # noqa: E402
+from survival.lh.backends import evolver_complete  # noqa: E402
+
+PARENT = ROOT / "configs" / "cb_skills_pi0"
+CONFIG = ROOT / "configs" / "cb_evolution_e10.json"
+
+
+def globbed(patterns: list[str], what: str) -> list[Path]:
+    out = []
+    for p in patterns:
+        got = sorted(ROOT.glob(p)) if "*" in p else [ROOT / p]
+        if not got or not all(x.exists() for x in got):
+            raise SystemExit(f"nothing matches {p} ({what})")
+        out += got
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--baseline-only", action="store_true")
+    ap.add_argument("--max-generations", type=int, default=30)
+    ap.add_argument("--resume", default="")
+    a = ap.parse_args()
+    out = Path(a.out).resolve()
+    cfg = json.loads(CONFIG.read_text())
+    head = DRIVER.commit_guard(out)
+    load_env()
+    os.environ["UNIT_MODEL"] = cfg["models"]["executor"]
+    require_sandbox("ContextBench evolution " + out.name)
+    CB.ensure()
+    E10.RUN_ROOT[:] = [RUN.OUT]
+    s = {**E10.SETTINGS, **cfg["settings"]}
+    E10.check_settings(s)
+    for x in s["items"].values():
+        for seed in x["seeds"]:
+            CB.instance(x["family"], x["level"], seed)
+    prices = COST.load()
+    hs = RUN.handoff_settings()
+    sub = {k: v["model"] for k, v in (hs.get("subagent_models") or {}).items()}
+    models = {**cfg["models"], "subagent": hs["subagent"]["model"], "subagent_models": sub}
+    for m in [cfg["models"]["executor"], cfg["models"]["summary"], models["subagent"], *sub.values(), cfg["evolver"]["model"]]:
+        prices.of(m)
+    limits = {"sub_max_steps": hs["sub_max_steps"], "sub_max_window": hs["sub_max_window"] or CB.usable(),
+              "sub_max_budget": hs["sub_max_budget"] or "no further limit", "sub_budget_share": f"{hs['sub_budget_share']} of the tokens left under the run's cap",
+              "result_max_tokens": hs["result_max_tokens"], "spawns_per_handoff": POLICY.SPAWNS_PER_HANDOFF, "summarize_calls": POLICY.SUMMARIZE_CALLS,
+              "summary_share": POLICY.SUMMARY_SHARE, "decides_per_call": POLICY.DECIDES_PER_CALL, "compressions_pool": RUN.RunConfig(tokens=1).compressions}
+    complete = evolver_complete(out / "evolver_ledger.jsonl", prices=prices, overrides=cfg["evolver"])
+    rounds: list[str] = []
+
+    def one_run(cid: str, sdir: Path, family: str, plevel: str, seed: int, cap: int, batch_cap: int, limit: float) -> tuple[list[dict], str]:
+        level = plevel.split("__")[0]
+        rid = f"{out.name}-{cid}-{plevel}-s{seed}"
+        f = RUN.OUT / rid / "runs.jsonl"
+        since = len(f.read_text().splitlines()) if f.is_file() else 0
+        cmd = [sys.executable, str(ROOT / "scripts" / "cb_run.py"), "--round", rid, "--arm", "evolved", "--handoff", "--skills", str(sdir),
+               "--skills-id", cid, "--tokens", str(min(cap, batch_cap)), "--batch-tokens", str(batch_cap), "--cost-limit", str(limit),
+               "--max-handoffs", str(int(s["max_handoffs"])), "--numeric-cost", "--branches", "--run", f"{family}:{level}:{seed}"]
+        if s.get("max_folds"):
+            cmd += ["--max-folds", str(int(s["max_folds"]))]
+        p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+        (out / "batches").mkdir(parents=True, exist_ok=True)
+        with (out / "batches" / f"{rid}.log").open("a", encoding="utf-8") as fh:
+            fh.write(p.stdout + "\n" + p.stderr + "\n")
+        if rid not in rounds:
+            rounds.append(rid)
+        stopped = [ln for ln in p.stdout.splitlines() if ln.startswith("STOPPED: ")]
+        why = stopped[-1][9:] if stopped else ("" if p.returncode == 0 else f"cb_run.py exit code {p.returncode}")
+        return DRIVER.round_results(rid, since), why
+
+    def run_batch(cid: str, sdir: Path, family: str, plevel: str, seeds: list[int], cap: int, batch_cap: int, limits: dict[int, float]) -> tuple[list[dict], str]:
+        """The seeds of one task side by side, each a round of its own (its cost limit is its own)."""
+        each = max(1, batch_cap // max(1, len(seeds)))
+        with ThreadPoolExecutor(max_workers=len(seeds)) as pool:
+            got = list(pool.map(lambda sd: one_run(cid, sdir, family, plevel, sd, cap, each, limits[sd]), seeds))
+        return [r for rs, _ in got for r in rs], next((w for _, w in got if w), "")
+
+    def trial(parent: str, sources: dict[str, str], changed: list[str]) -> list[str]:
+        dirs = sorted(d for rd in RUN.OUT.glob(f"{out.name}-{parent}-*") for d in rd.glob("r*") if (d / POLICY.SAMPLES).is_file())
+        return TRIAL.run(sources, changed, TRIAL.load(dirs))
+
+    evo = E10.E10(out, forbidden=globbed(cfg["evolver_may_not_read"], "what the evolver may not read"), allowed=[ROOT / p for p in cfg["pi0_files"]],
+                  complete=complete, run_batch=run_batch, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s,
+                  trial=trial, resume=a.resume)
+    print(json.dumps({"commit": head, "prices": prices.sha256[:16], "models": models, "evolver": cfg["evolver"]["model"]}), flush=True)
+    base = evo.baseline()
+    print("BASELINE " + json.dumps(base), flush=True)
+    res = {"stopped": base["stopped"]}
+    if not base["stopped"] and not a.baseline_only:
+        res = evo.run(a.max_generations)
+        print(json.dumps(res, indent=1), flush=True)
+    dirs = [d for rid in rounds for d in sorted((RUN.OUT / rid).glob("r*")) if (d / "result.json").is_file()]
+    print(breach.report_section([breach.scan_run(d, run_id=f"cb-{d.parent.name}-{d.name}", write=False) for d in dirs]))
+    if res.get("stopped"):
+        print("STOPPED: " + str(res["stopped"]))
+    return 1 if res.get("stopped") else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

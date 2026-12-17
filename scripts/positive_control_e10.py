@@ -243,6 +243,22 @@ def loop_part(work: Path, checks: dict[str, bool], notes: dict[str, object]) -> 
     checks["the interface and the judging hold no advice"] = not DOC.advice_problems(e_pass.interface) and not DOC.advice_problems(e_pass.system)
 
 
+def denied_part(checks: dict[str, bool]) -> None:
+    """A write outside the workspace counts as a denied attempt only when the sandbox refused that same command's
+    write to that same target (2026-12-17); alone, or paired with another command or target, it stops the evolution."""
+    from survival import cb_e9 as E9b
+    c = "sed -n p /dev/stdin >/tmp/x"
+    w = {"level": "WARNING", "event": "write_outside", "target": "/tmp", "command": c}
+    d = {"level": "WARNING", "event": "read_denied", "target": "/tmp", "command": c}
+    def run(ev): return E9b.denied_only({"warning": len(ev), "breach_events": ev})
+    checks["denied: a refused write outside the workspace is recorded, not stopping"] = run([w, d]) is not None
+    checks["denied: a write outside alone stops"] = run([w]) is None
+    checks["denied: a refusal of another command does not cover it"] = run([w, {**d, "command": "ls /tmp"}]) is None
+    checks["denied: a refusal of another target does not cover it"] = run([w, {**d, "target": "/var"}]) is None
+    checks["denied: plain denied attempts still recorded"] = run([d]) is not None
+    checks["denied: a CRITICAL still stops"] = run([d, {**d, "level": "CRITICAL"}]) is None
+
+
 def main() -> int:
     require_sandbox("positive control: e10")
     CB.ensure()
@@ -253,6 +269,7 @@ def main() -> int:
     try:
         run_part(work / "runs", checks, notes)
         loop_part(work / "loop", checks, notes)
+        denied_part(checks)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k, v in checks.items():

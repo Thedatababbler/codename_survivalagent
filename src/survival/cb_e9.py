@@ -69,7 +69,15 @@ def denied_only(r: dict[str, Any]) -> list[dict[str, Any]] | None:
             return None
     if len(ev) != int(r.get("warning") or 0) or not ev:
         return None
-    if any(e.get("level") != "WARNING" or not str(e.get("event", "")).endswith("_denied") for e in ev):
+    denied = {(e.get("command"), e.get("target")) for e in ev if str(e.get("event", "")).endswith("_denied")}
+
+    def refused(e: dict[str, Any]) -> bool:
+        # A write outside the workspace (event added 2026-12-14) is a denied attempt when the same command's write to
+        # the same target was refused by the sandbox (a *_denied event of that command and target); 2026-12-17
+        k = str(e.get("event", ""))
+        return k.endswith("_denied") or (k == "write_outside" and (e.get("command"), e.get("target")) in denied)
+
+    if any(e.get("level") != "WARNING" or not refused(e) for e in ev):
         return None
     return [{"event": e["event"], "role": e.get("role"), "target": e.get("target")} for e in ev]
 

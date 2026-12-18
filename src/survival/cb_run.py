@@ -319,6 +319,17 @@ def output_grant_of(family: str, level: str) -> int:
     return v
 
 
+def executor_model_override() -> str:
+    """``SURVIVAL_EXECUTOR_MODEL``, when set, becomes ``UNIT_MODEL`` (the executor's and the summaries' model) after the
+    project's .env has been read -- the .env names gpt-5.6-luna and would win otherwise. Unset: nothing changes."""
+    import os
+
+    m = os.environ.get("SURVIVAL_EXECUTOR_MODEL", "")
+    if m:
+        os.environ["UNIT_MODEL"] = m
+    return os.environ.get("UNIT_MODEL", "")
+
+
 def handoff_settings() -> dict[str, Any]:
     """The ``handoff`` block of configs/contextbench.yaml: the sub-agent's role, the models it may be given, its limits."""
     import yaml

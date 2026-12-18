@@ -329,6 +329,19 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
         os.environ.pop("SURVIVAL_SUBAGENT_MODEL", None)
         if old is not None:
             os.environ["SURVIVAL_SUBAGENT_MODEL"] = old
+    saved = {k: os.environ.get(k) for k in ("UNIT_MODEL", "SURVIVAL_EXECUTOR_MODEL")}
+    try:
+        os.environ["UNIT_MODEL"] = "gpt-5.6-luna"
+        os.environ.pop("SURVIVAL_EXECUTOR_MODEL", None)
+        same = RUN.executor_model_override() == "gpt-5.6-luna"
+        os.environ["SURVIVAL_EXECUTOR_MODEL"] = "claude-sonnet-5-5"
+        over = RUN.executor_model_override() == "claude-sonnet-5-5" and os.environ["UNIT_MODEL"] == "claude-sonnet-5-5"
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    runner = (ROOT / "scripts" / "cb_run.py").read_text()
+    checks["executor model: SURVIVAL_EXECUTOR_MODEL wins over the .env's UNIT_MODEL, applied right after the .env is read; unset changes nothing; the driver sets it"] = (
+        same and over and "    load_env()\n    RUN.executor_model_override()" in runner and 'os.environ["SURVIVAL_EXECUTOR_MODEL"] = cfg["models"]["executor"]' in drv)
     from survival import cost as COST
     e10 = json.loads((ROOT / "configs" / "cb_evolution_e10.json").read_text())
     e10s = json.loads((ROOT / "configs" / "cb_evolution_e10s.json").read_text())

@@ -79,6 +79,7 @@ def main() -> int:
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     load_env()
+    RUN.executor_model_override()      # an evolution's own executor model wins over the project's .env (e10s, 2026-12-18)
     require_sandbox("ContextBench run")
     CB.ensure()
     skills = None if a.arm == "none" else load_skillset(a.skills)

@@ -63,6 +63,7 @@ def main() -> int:
     head = DRIVER.commit_guard(out)
     load_env()
     os.environ["UNIT_MODEL"] = cfg["models"]["executor"]
+    os.environ["SURVIVAL_EXECUTOR_MODEL"] = cfg["models"]["executor"]     # cb_run.py reads the .env again; this wins over it
     if cfg["models"]["summary"] != cfg["models"]["executor"]:
         raise SystemExit("cb_run.py runs the executor and the summaries on one model")
     if cfg["models"].get("subagent"):

@@ -2797,3 +2797,4 @@ e6 以来由用户指示引起的规则、接口说明、门槛、题目集合�
 - 结果只在 Sonnet 的几组之间比较，不与 e10 的分数横向比较。
 - 额度：8318 轮流使用 4 个 Claude 账号，单个账号到上限时由代理换下一个。一次运行因 429 重试用尽而没有结果，说明所有账号都到了上限：驱动暂停，每 30 分钟用一次极小的调用探测，通了就按同一道题、同一组重跑（`outputs/cb_evo/e10s/pauses.jsonl`）；没有结果的运行按账本的实际用量计入上限。
 - 代码：`scripts/cb_e10.py` 加 `--config`、`--quota-wait`；`src/survival/cb_e10.py` 加 `quota_exhausted`、`probe_model`、`wait_for_quota`；`src/survival/cb_run.py` 的 `handoff_settings` 认环境变量 `SURVIVAL_SUBAGENT_MODEL`（由驱动按配置的 `models.subagent` 设置；不设时与以前相同）。
+- 12-18 22:09Z 第一次启动（e4bc8c3）的运行实际调用的是 `gpt-5.6-luna`：`cb_run.py` 读运行目录的 `.env` 时把 `UNIT_MODEL` 改回了 luna。luna 账号当时在冷却，6 次运行第一次调用就 429，0 次调用成功，没有花额度。我按进程号停掉了驱动与这 6 次运行，目录移到 `outputs/aborted/e10s-20261218-wrong-model/`。修正：驱动另设 `SURVIVAL_EXECUTOR_MODEL`，`cb_run.py` 读完 `.env` 后用它覆盖 `UNIT_MODEL`（`cb_run.executor_model_override`；不设时不变）；正对照新增一项（e10 41/41，ContextBench 78/78）。

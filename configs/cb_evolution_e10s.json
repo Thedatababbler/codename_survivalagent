@@ -1,0 +1,142 @@
+{
+ "_comment": "Evolution e10s: e10 run again with claude-sonnet-5-5 as the executor, the summaries and the sub-agent (user decision 2026-12-18; docs/survival_local_handoff.md section 30; docs/CONTEXTBENCH.md section 39). Everything else is e10's (configs/cb_evolution_e10.json): parent pi_0, the evolver's history empty, the four kinds A-D and their items and seeds, the tiers W = 3 x C and T = 0.5 x C with C measured again (pi_0, two runs under the limit 1e9), the gates, the spending check, the branch-coverage rule with the 2026-12-18 exemption, patience, the cap of 350M. The evolver stays gpt-6.2-sol. tools.spawn's `cheap` and `strong` models stay as in configs/contextbench.yaml. Price of claude-sonnet-5-5 set equal to gpt-5.6-luna's by the user (token use is what is looked at; a cost is not dollars). Token counting and windows stay o200k. `run_tokens` (a run's safety cap, not a setting of the experiment) is twice e10's, since Sonnet's token use is not known yet; `expect` is e10's (only used to plan batches). When every account is at its usage limit (a call given up on HTTP 429) the driver pauses, probes every 30 minutes and makes the run again. Not to be used: K8-C60, seeds from 2001 up, 6001-6002.",
+ "settings": {
+  "items": {
+   "A1": {
+    "family": "needle_retention",
+    "level": "K6-C36",
+    "seeds": [
+     1001
+    ],
+    "kind": "A",
+    "run_tokens": 5200000,
+    "expect": {
+     "C": 800000,
+     "W": 800000,
+     "T": 420000
+    }
+   },
+   "A2": {
+    "family": "needle_retention",
+    "level": "K8-C48",
+    "seeds": [
+     1001
+    ],
+    "kind": "A",
+    "run_tokens": 7000000,
+    "expect": {
+     "C": 1100000,
+     "W": 1100000,
+     "T": 720000
+    }
+   },
+   "B": {
+    "family": "sudoku_sketchpad",
+    "level": "t100",
+    "seeds": [
+     1001,
+     1002
+    ],
+    "kind": "B",
+    "run_tokens": 15400000,
+    "expect": {
+     "C": 2400000,
+     "W": 2400000,
+     "T": 1200000
+    }
+   },
+   "C": {
+    "family": "log_interleaved",
+    "level": "LI2400",
+    "seeds": [
+     1001,
+     1002
+    ],
+    "kind": "C",
+    "run_tokens": 20000000,
+    "expect": {
+     "C": 3100000,
+     "W": 3100000,
+     "T": 1400000
+    }
+   },
+   "D": {
+    "family": "kv_interleaved",
+    "level": "KI2000",
+    "seeds": [
+     1001,
+     1002
+    ],
+    "kind": "D",
+    "run_tokens": 15400000,
+    "expect": {
+     "C": 2400000,
+     "W": 2400000,
+     "T": 1100000
+    }
+   }
+  },
+  "variant_seeds": {
+   "log_interleaved": [
+    1001,
+    1002
+   ],
+   "kv_interleaved": [
+    1001,
+    1002
+   ]
+  },
+  "tiers": {
+   "W": 3.0,
+   "T": 0.5
+  },
+  "calibration_reps": 2,
+  "unlimited_cost": 1000000000.0,
+  "max_handoffs": 1000,
+  "baseline_reps": 2,
+  "gate_margin": 0.03,
+  "task_drop": 0.05,
+  "spend_cost_slack": 0.05,
+  "patience": 5,
+  "invalid_patience": 3,
+  "fallback_share": 0.2,
+  "handoff_min": 4,
+  "side_by_side": 4,
+  "max_tokens": 350000000
+ },
+ "models": {
+  "executor": "claude-sonnet-5-5",
+  "summary": "claude-sonnet-5-5",
+  "subagent": "claude-sonnet-5-5"
+ },
+ "evolver": {
+  "backend": "proxy",
+  "model": "gpt-6.2-sol",
+  "tokenizer": "tiktoken:o200k_base",
+  "sampling": {},
+  "max_output_tokens": 16000
+ },
+ "evolver_may_not_read": [
+  "configs/cb_handoff_rule",
+  "configs/cb_skills_both",
+  "configs/cb_skills_handoff_only",
+  "configs/cb_skills_e6_g01",
+  "configs/cb_skills_g03",
+  "configs/cb_skills_e8_g02",
+  "configs/cb_skills_e9_g05",
+  "configs/cb_skills_e9_g08",
+  "configs/cb_skills_e9_g08_nospawn",
+  "configs/cb_skills_informed",
+  "configs/cb_skills_manual",
+  "outputs/cb_evo/e7/combos",
+  "outputs/cb_evo/e8/combos",
+  "outputs/cb_evo/e9/combos",
+  "outputs/cb_evo/e7/generations/*/evolver_reply_*.txt",
+  "outputs/cb_evo/e8/generations/*/evolver_reply_*.txt",
+  "outputs/cb_evo/e9/generations/*/evolver_reply_*.txt"
+ ],
+ "pi0_files": [
+  "configs/cb_skills_pi0",
+  "configs/cb_policy_pi0"
+ ]
+}

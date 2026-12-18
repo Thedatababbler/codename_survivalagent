@@ -289,6 +289,60 @@ def literal_part(checks: dict[str, bool]) -> None:
         checks["literal arm: g07's unexecuted side (compact 74:25:else) would now be exempt"] = M.literal_arm(code, "74:25:else")
 
 
+def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
+    """The Sonnet rerun (2026-12-18): the pause while every account is at its limit, the sub-agent's model, the config."""
+    import os
+
+    work.mkdir(parents=True, exist_ok=True)
+
+    def rundir(name: str, retries: list[dict], result: bool = False) -> Path:
+        d = work / name
+        d.mkdir()
+        (d / "service_retries.jsonl").write_text("".join(json.dumps(e) + "\n" for e in retries))
+        if result:
+            (d / "result.json").write_text("{}")
+        return d
+    q = rundir("q", [{"status": 429, "attempt": 1, "gave_up": False}, {"status": 429, "attempt": 9, "gave_up": True}])
+    u = rundir("u", [{"status": 503, "attempt": 9, "gave_up": True}])
+    r = rundir("r", [{"status": 429, "attempt": 9, "gave_up": True}], result=True)
+    t = rundir("t", [{"status": 429, "attempt": 3, "gave_up": False}])
+    checks["quota: a run without a result that gave a call up on 429 means every account is at its limit"] = E10.quota_exhausted([q])
+    checks["quota: a call given up on 503, a 429 later answered, a run with a result: no pause"] = (
+        not E10.quota_exhausted([u]) and not E10.quota_exhausted([t]) and not E10.quota_exhausted([r]) and not E10.quota_exhausted([]))
+    answers, slept = iter([False, False, True]), []
+    n = E10.wait_for_quota(work / "pauses.jsonl", "x", [str(q)], 1800, lambda: next(answers), sleep=slept.append)
+    lines = [json.loads(x) for x in (work / "pauses.jsonl").read_text().splitlines()]
+    checks["quota: the pause probes every 30 minutes until a probe answers, then the run is made again; each step logged"] = (
+        n == 3 and slept == [1800] * 3 and [x["event"] for x in lines] == ["paused", "probe", "probe", "probe", "resumed"])
+    drv = (ROOT / "scripts" / "cb_e10.py").read_text()
+    checks["quota: the driver makes the same run again after the pause (same command), only when the run ended on 429"] = (
+        "E10.quota_exhausted(new)" in drv and "E10.wait_for_quota(" in drv and drv.index("while True:") < drv.index("p = subprocess.run(cmd"))
+    old = os.environ.pop("SURVIVAL_SUBAGENT_MODEL", None)
+    try:
+        base = RUN.handoff_settings()["subagent"]["model"]
+        os.environ["SURVIVAL_SUBAGENT_MODEL"] = "claude-sonnet-5-5"
+        hs = RUN.handoff_settings()
+        checks["sub-agent model: the config's models.subagent replaces the default; tokenizer, limits and cheap/strong stay"] = (
+            base == "gpt-5.6-luna" and hs["subagent"]["model"] == "claude-sonnet-5-5"
+            and hs["subagent"]["tokenizer"] == "tiktoken:o200k_base" and hs["subagent_models"]["cheap"]["model"] == "gpt-6-luna")
+    finally:
+        os.environ.pop("SURVIVAL_SUBAGENT_MODEL", None)
+        if old is not None:
+            os.environ["SURVIVAL_SUBAGENT_MODEL"] = old
+    from survival import cost as COST
+    e10 = json.loads((ROOT / "configs" / "cb_evolution_e10.json").read_text())
+    e10s = json.loads((ROOT / "configs" / "cb_evolution_e10s.json").read_text())
+    s10, s10s = dict(e10["settings"]), dict(e10s["settings"])
+    items10 = {k: {kk: vv for kk, vv in v.items() if kk != "run_tokens"} for k, v in s10.pop("items").items()}
+    items10s = {k: {kk: vv for kk, vv in v.items() if kk != "run_tokens"} for k, v in s10s.pop("items").items()}
+    E10.check_settings({**E10.SETTINGS, **e10s["settings"]})
+    prices = COST.load()
+    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the three models and the runs' safety cap differ; every model is priced"] = (
+        s10 == s10s and items10 == items10s and e10["evolver"] == e10s["evolver"] and e10["evolver_may_not_read"] == e10s["evolver_may_not_read"]
+        and e10["pi0_files"] == e10s["pi0_files"] and set(e10s["models"].values()) == {"claude-sonnet-5-5"}
+        and all(prices.of(m) for m in ["claude-sonnet-5-5", e10s["evolver"]["model"]]))
+
+
 def main() -> int:
     require_sandbox("positive control: e10")
     CB.ensure()
@@ -301,6 +355,7 @@ def main() -> int:
         loop_part(work / "loop", checks, notes)
         denied_part(checks)
         literal_part(checks)
+        sonnet_part(work / "sonnet", checks)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k, v in checks.items():

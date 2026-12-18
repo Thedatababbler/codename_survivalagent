@@ -2787,3 +2787,13 @@ e6 以来由用户指示引起的规则、接口说明、门槛、题目集合�
 | 合计 | 约 3.4 亿（加 10⁹ 档约 3.8 亿） | 约 1.0 亿（加 10⁹ 档约 1.2 亿） |
 
   整套流程上限（约 7.6 亿）已用约 7.28 亿，两版都需要另定额度。
+
+## 39. e10s：用 Sonnet 5.5 重做 e10（2026-12-18 起；用户决定原文见 `docs/survival_local_handoff.md` §30）
+
+- 设置与 e10 相同（`configs/cb_evolution_e10s.json`，正对照逐项核对）：父代 π_0，进化者历史从空开始，四种任务 A–D 与 8 道进化题、种子，两档 3×C、0.5×C，C 由 π_0 在上限 10⁹ 下重新跑 2 次取均值，两道门、5% 花费检查、分支覆盖规则（含 12-18 的放宽），连续 5 代不改变前沿结束、连续 3 代作废停下，上限 3.5 亿 token。
+- 不同的只有：执行者、总结、子智能体用 `claude-sonnet-5-5`（`tools.spawn` 可选的 `cheap`、`strong` 仍是 `configs/contextbench.yaml` 里的 GPT 模型）；每次运行的安全上限 `run_tokens` 是 e10 的 2 倍（Sonnet 的用量未知；不是实验设置）。进化者仍是 `gpt-6.2-sol`。
+- 价格：`claude-sonnet-5-5` 的单价由用户定为与 `gpt-5.6-luna` 相同（输入 0.2、输出 1.2）。**这不是它的标价，这一轮的成本不是美元**；价目表因此多了一行（价目表的哈希随之改变，e10 已结束，不受影响）。
+- 计数：成本上限与窗口仍按 o200k 计；Claude 的分词与 o200k 不同，按服务端 token 数算的成本与程序计数的比值会与 e10 不同，回报两者并列。
+- 结果只在 Sonnet 的几组之间比较，不与 e10 的分数横向比较。
+- 额度：8318 轮流使用 4 个 Claude 账号，单个账号到上限时由代理换下一个。一次运行因 429 重试用尽而没有结果，说明所有账号都到了上限：驱动暂停，每 30 分钟用一次极小的调用探测，通了就按同一道题、同一组重跑（`outputs/cb_evo/e10s/pauses.jsonl`）；没有结果的运行按账本的实际用量计入上限。
+- 代码：`scripts/cb_e10.py` 加 `--config`、`--quota-wait`；`src/survival/cb_e10.py` 加 `quota_exhausted`、`probe_model`、`wait_for_quota`；`src/survival/cb_run.py` 的 `handoff_settings` 认环境变量 `SURVIVAL_SUBAGENT_MODEL`（由驱动按配置的 `models.subagent` 设置；不设时与以前相同）。

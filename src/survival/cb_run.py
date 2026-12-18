@@ -323,7 +323,13 @@ def handoff_settings() -> dict[str, Any]:
     """The ``handoff`` block of configs/contextbench.yaml: the sub-agent's role, the models it may be given, its limits."""
     import yaml
 
-    return dict(yaml.safe_load(CB.CONFIG.read_text(encoding="utf-8")).get("handoff") or {})
+    import os
+
+    hs = dict(yaml.safe_load(CB.CONFIG.read_text(encoding="utf-8")).get("handoff") or {})
+    over = os.environ.get("SURVIVAL_SUBAGENT_MODEL", "")     # an evolution's own default sub-agent model (its config's models.subagent)
+    if over:
+        hs["subagent"] = {**dict(hs.get("subagent") or {}), "model": over}
+    return hs
 
 
 def run(family: str, level: str, seed: int, *, arm: str, round_id: str, cfg: RunConfig, agent_model: Callable[[], Any],

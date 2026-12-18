@@ -27,4 +27,5 @@ models:
   gpt-6.1-terra: {input: 1.0, output: 5.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
   gpt-6.1-sol: {input: 2.0, output: 10.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
   gpt-6.2-sol: {input: 2.0, output: 10.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}
+  claude-sonnet-5-5: {input: 0.2, output: 1.2, source: "user decision 2026-12-18: the same as gpt-5.6-luna, not a list price (the Sonnet rerun of e10 looks at token use); a cost with this model is NOT a dollar amount"}
   gpt-6.2-astra: {input: 8.0, output: 40.0, source: "OpenAI API pricing page (developers.openai.com/api/docs/pricing), Standard tier, short context (<= 272K input), read 2026-12-02"}

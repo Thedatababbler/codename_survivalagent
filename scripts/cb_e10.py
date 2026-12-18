@@ -55,12 +55,18 @@ def main() -> int:
     ap.add_argument("--baseline-only", action="store_true")
     ap.add_argument("--max-generations", type=int, default=30)
     ap.add_argument("--resume", default="")
+    ap.add_argument("--config", default=str(CONFIG), help="the evolution's config (default e10's)")
+    ap.add_argument("--quota-wait", type=int, default=1800, help="seconds between probes while every account is at its usage limit")
     a = ap.parse_args()
     out = Path(a.out).resolve()
-    cfg = json.loads(CONFIG.read_text())
+    cfg = json.loads(Path(a.config).read_text())
     head = DRIVER.commit_guard(out)
     load_env()
     os.environ["UNIT_MODEL"] = cfg["models"]["executor"]
+    if cfg["models"]["summary"] != cfg["models"]["executor"]:
+        raise SystemExit("cb_run.py runs the executor and the summaries on one model")
+    if cfg["models"].get("subagent"):
+        os.environ["SURVIVAL_SUBAGENT_MODEL"] = cfg["models"]["subagent"]
     require_sandbox("ContextBench evolution " + out.name)
     CB.ensure()
     E10.RUN_ROOT[:] = [RUN.OUT]
@@ -72,7 +78,7 @@ def main() -> int:
     prices = COST.load()
     hs = RUN.handoff_settings()
     sub = {k: v["model"] for k, v in (hs.get("subagent_models") or {}).items()}
-    models = {**cfg["models"], "subagent": hs["subagent"]["model"], "subagent_models": sub}
+    models = {"executor": cfg["models"]["executor"], "summary": cfg["models"]["summary"], "subagent": hs["subagent"]["model"], "subagent_models": sub}
     for m in [cfg["models"]["executor"], cfg["models"]["summary"], models["subagent"], *sub.values(), cfg["evolver"]["model"]]:
         prices.of(m)
     limits = {"sub_max_steps": hs["sub_max_steps"], "sub_max_window": hs["sub_max_window"] or CB.usable(),
@@ -92,7 +98,16 @@ def main() -> int:
                "--max-handoffs", str(int(s["max_handoffs"])), "--numeric-cost", "--branches", "--run", f"{family}:{level}:{seed}"]
         if s.get("max_folds"):
             cmd += ["--max-folds", str(int(s["max_folds"]))]
-        p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+        while True:
+            before = {d.name for d in (RUN.OUT / rid).glob("r*")}
+            p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+            new = [d for d in (RUN.OUT / rid).glob("r*") if d.name not in before]
+            if p.returncode == 0 or not E10.quota_exhausted(new):
+                break
+            (out / "batches").mkdir(parents=True, exist_ok=True)
+            with (out / "batches" / f"{rid}.log").open("a", encoding="utf-8") as fh:
+                fh.write(p.stdout + "\n" + p.stderr + "\n")
+            E10.wait_for_quota(out / "pauses.jsonl", rid, [str(d) for d in new], a.quota_wait, E10.probe_model)
         (out / "batches").mkdir(parents=True, exist_ok=True)
         with (out / "batches" / f"{rid}.log").open("a", encoding="utf-8") as fh:
             fh.write(p.stdout + "\n" + p.stderr + "\n")

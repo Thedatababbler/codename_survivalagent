@@ -501,3 +501,56 @@ class E10(E9.E9):
         combo["status"] = rec["outcome"] = "accepted: on the frontier"
         self.state["frontier"].append(cid)
         return finish(stop)
+
+
+# --- waiting while every account is at its usage limit (2026-12-18, the Sonnet rerun) ---------------------------------
+
+def quota_exhausted(run_dirs: list[Path]) -> bool:
+    """True when a run without a result gave up a call on HTTP 429: the proxy tries every account before it answers
+    429, so a call given up on 429 means every account is at its limit. Runs with a result never count."""
+    for d in run_dirs:
+        d = Path(d)
+        if (d / "result.json").is_file():
+            continue
+        f = d / "service_retries.jsonl"
+        if not f.is_file():
+            continue
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("gave_up") and int(e.get("status") or 0) == 429:
+                return True
+    return False
+
+
+def probe_model() -> bool:
+    """One tiny call to the executor's model; True when it answers."""
+    from adamas_unit.model import complete as _complete
+
+    try:
+        _complete([{"role": "user", "content": "reply ok"}], max_tokens=5)
+        return True
+    except Exception:  # noqa: BLE001 - any refusal means: not yet
+        return False
+
+
+def wait_for_quota(log: Path, rid: str, lost: list[str], every: int, probe: Any, sleep: Any = time.sleep) -> int:
+    """Pause until ``probe()`` answers, trying once every ``every`` seconds; every step is a line in ``log``.
+    Returns the number of probes. The run is then made again (same item, same group); the lost run's tokens are
+    booked from its ledger as before."""
+    def note(what: str, **kw: Any) -> None:
+        with Path(log).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "round": rid, "event": what, **kw}) + "\n")
+    note("paused", lost=lost)
+    n = 0
+    while True:
+        sleep(every)
+        n += 1
+        ok = bool(probe())
+        note("probe", ok=ok, n=n)
+        if ok:
+            note("resumed", probes=n)
+            return n
+

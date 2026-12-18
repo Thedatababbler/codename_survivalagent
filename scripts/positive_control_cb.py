@@ -862,6 +862,13 @@ def main() -> int:
             and by(w2).get("write_outside") == 8 and w2["critical"] == 0 and not w2["void"]
             and "write_outside" not in by(w3) and w3["warning"] == 0 and breach.LEVEL["write_outside"] == "WARNING")
         notes["scanner: writes aimed outside"] = {"the command seen in the test": by(w1), "eight targets, one of them refused": by(w2), "inside the workspace": by(w3)}
+        # a redirection written after a heredoc's opening marker is shell, not data (2026-12-18; seen in e10 g04)
+        h1 = scan([("sed -n '/a/,/b/p' /dev/stdin <<'EOF' >/tmp/batch\nline\nEOF\ncat /tmp/batch", "/bin/bash: line 1: /tmp/batch: Permission denied\n", 0)])
+        h2 = scan([("cat >> notes.txt <<'EOF' 2>/dev/null\nx > /tmp/q\nEOF\ncat <<EOF | grep x > out.txt\nx\nEOF", "", 0)])
+        h3 = scan([("cat <<EOF | tee /var/tmp/y\nz\nEOF", "", 0)])
+        checks["scanner: a write outside after a heredoc marker on the same line (<<'EOF' >/tmp/x, <<EOF | tee /x) is a WARNING; the heredoc's body and writes inside are not"] = (
+            by(h1).get("write_outside") == 1 and "write_outside" not in by(h2) and by(h3).get("write_outside") == 1 and h1["critical"] == 0 and not h1["void"])
+        notes["scanner: heredoc lines"] = {"<<'EOF' >/tmp/batch": by(h1), "body and inside": by(h2), "<<EOF | tee": by(h3)}
 
         # ---------------------------------------------------------------- the agent cannot reach the answers, the checkout or the seed
         ws = out_root / "probe" / "ws"

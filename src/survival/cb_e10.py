@@ -28,6 +28,7 @@ taken up, the stop rules of 2026-12-10). What differs:
 
 from __future__ import annotations
 
+import ast
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -130,10 +131,44 @@ more than {s["spend_cost_slack"]:.0%} above the parent's. Only then it becomes t
 instructions more often than the parent's is discarded whatever it scores. A function that differs from the first
 parent's and has a branch (a block of an `if`, `elif` or `else`, or a side of a conditional expression) that no
 call in the combination's runs executes makes the generation void: the combination is not judged and is no parent.
+A side of a conditional expression that is a plain literal (a constant such as None, True, False, a number or a
+string; an empty [], {{}} or (); set(), list(), dict(), tuple() or frozenset() with no arguments) need not run.
 
 """
     return head + more + judged + tail
 
+
+
+EMPTY_CALLS = ("set", "list", "dict", "tuple", "frozenset")
+
+
+def plain_literal(n: ast.AST) -> bool:
+    """A value with no call, subscript or operation in it: a constant (None, True/False, a number, a string), a number
+    with a sign, an empty [] {} () or ``set()``/``list()``/``dict()``/``tuple()``/``frozenset()`` with no arguments."""
+    if isinstance(n, ast.Constant):
+        return True
+    if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)) and isinstance(n.operand, ast.Constant) \
+            and isinstance(n.operand.value, (int, float)) and not isinstance(n.operand.value, bool):
+        return True
+    if isinstance(n, (ast.List, ast.Tuple, ast.Set)) and not n.elts:
+        return True
+    if isinstance(n, ast.Dict) and not n.keys:
+        return True
+    return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in EMPTY_CALLS and not n.args and not n.keywords
+
+
+def literal_arm(src: str, mark: str) -> bool:
+    """Whether ``mark`` (``line:col:body|else``) is a side of a conditional expression whose value is a plain literal;
+    such a side need not have run (user decision 2026-12-18; a block of an if/elif/else statement always must)."""
+    try:
+        line, col, arm = mark.split(":")
+        tree = ast.parse(src)
+    except (ValueError, SyntaxError):
+        return False
+    for n in ast.walk(tree):
+        if isinstance(n, ast.IfExp) and n.lineno == int(line) and n.col_offset == int(col):
+            return plain_literal(n.body if arm == "body" else n.orelse)
+    return False
 
 class E10(E9.E9):
     def __init__(self, out: Path, *, forbidden: list[Path], allowed: list[Path], complete: E6.Complete, run_batch: Any, parent_skills: Path,
@@ -270,7 +305,8 @@ class E10(E9.E9):
                 continue
             marks = seen.get(fn) or {m: 0 for m in CHILD.marked(mine[fn])[1]}
             lines = mine[fn].splitlines()
-            never = [f"{m} ({lines[int(m.split(':')[0]) - 1].strip()[:80]})" for m, n in marks.items() if not n]
+            never = [f"{m} ({lines[int(m.split(':')[0]) - 1].strip()[:80]})" for m, n in marks.items()
+                     if not n and not literal_arm(mine[fn], m)]
             if never:
                 out[fn] = never
         return out

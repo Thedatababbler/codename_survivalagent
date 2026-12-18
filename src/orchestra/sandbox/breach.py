@@ -132,7 +132,7 @@ def _paths_in(command: str) -> list[str]:
     return out
 
 
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
 _LIST_PROGS = {"find", "ls", "tree", "du", "rg", "locate"}
 _INTERPRETERS = re.compile(r"^(python[\d.]*|node|perl|ruby|php|Rscript)$")
 
@@ -146,7 +146,9 @@ def _script_of(command: str) -> str:
         toks = []
     if len(toks) >= 3 and os.path.basename(toks[0]) in ("bash", "sh", "zsh", "dash") and toks[1] in ("-c", "-lc", "-ic", "-lic"):
         command = toks[2]
-    return _HEREDOC.sub("<<HEREDOC", command)
+    # the rest of the line that opens a heredoc is still shell (``cmd <<'EOF' >/tmp/x``): kept, only the body goes
+    # (2026-12-18: a redirection after the marker was dropped with the body and not seen by write_outside)
+    return _HEREDOC.sub(lambda m: "<<HEREDOC" + m.group(3), command)
 
 
 def _segments(command: str) -> list[list[str]]:

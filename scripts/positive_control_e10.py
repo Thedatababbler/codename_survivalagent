@@ -259,6 +259,36 @@ def denied_part(checks: dict[str, bool]) -> None:
     checks["denied: a CRITICAL still stops"] = run([d, {**d, "level": "CRITICAL"}]) is None
 
 
+def literal_part(checks: dict[str, bool]) -> None:
+    """A side of a conditional expression that is a plain literal need not run (2026-12-18); any other side, and any
+    block of an if/elif/else statement, still must."""
+    from survival import cb_e10 as M
+    src = ("def f(x, c, tags):\n"
+           "    a = tags[0].copy() if tags else set()\n"
+           "    b = f(x) if c else g(x)\n"
+           "    d = x[0] if c else None\n"
+           "    e = -1 if c else x + 1\n"
+           "    h = set(x) if c else ()\n"
+           "    if c:\n"
+           "        return None\n"
+           "    else:\n"
+           "        return 0\n")
+    import ast as _a
+    pos = {n.lineno: n.col_offset for n in _a.walk(_a.parse(src)) if isinstance(n, _a.IfExp)}
+    m = lambda line, arm: f"{line}:{pos[line]}:{arm}"  # noqa: E731
+    checks["literal arm: set() side need not run"] = M.literal_arm(src, m(2, "else"))
+    checks["literal arm: a side with a call and subscript still must run"] = not M.literal_arm(src, m(2, "body"))
+    checks["literal arm (counter-control): f(x) if c else g(x), either side unexecuted is void"] = not M.literal_arm(src, m(3, "body")) and not M.literal_arm(src, m(3, "else"))
+    checks["literal arm: None side exempt, subscript side not"] = M.literal_arm(src, m(4, "else")) and not M.literal_arm(src, m(4, "body"))
+    checks["literal arm: a signed number exempt, an operation not"] = M.literal_arm(src, m(5, "body")) and not M.literal_arm(src, m(5, "else"))
+    checks["literal arm: set(x) with an argument not exempt, () exempt"] = not M.literal_arm(src, m(6, "body")) and M.literal_arm(src, m(6, "else"))
+    checks["literal arm: if/else statement blocks never exempt"] = not M.literal_arm(src, "7:4:body") and not M.literal_arm(src, "7:4:else")
+    g07 = ROOT.parent / "survival-test" / "outputs" / "cb_evo" / "e10" / "combos" / "g07"
+    if g07.is_dir():
+        code = M.EVO.current_functions({d: (g07 / d / "SKILL.md").read_text(encoding="utf-8") for d in M.DOCS}, M.FUNCTIONS)["compact"]
+        checks["literal arm: g07's unexecuted side (compact 74:25:else) would now be exempt"] = M.literal_arm(code, "74:25:else")
+
+
 def main() -> int:
     require_sandbox("positive control: e10")
     CB.ensure()
@@ -270,6 +300,7 @@ def main() -> int:
         run_part(work / "runs", checks, notes)
         loop_part(work / "loop", checks, notes)
         denied_part(checks)
+        literal_part(checks)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for k, v in checks.items():

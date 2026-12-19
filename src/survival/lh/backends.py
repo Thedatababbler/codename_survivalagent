@@ -140,7 +140,8 @@ def http_transport(r: Role, timeout: float) -> Transport:
 
 def sse_content(lines: Any) -> str:
     """The reply of a streamed chat completion: the ``delta.content`` of every ``data:`` line, joined. A stream
-    without a ``[DONE]`` line, or with a line that is not JSON, is a broken body (ValueError)."""
+    without a ``[DONE]`` line, without any content, or with a line that is not JSON, is a broken body (ValueError),
+    which the caller tries again like any other."""
     parts: list[str] = []
     done = False
     for raw in lines:
@@ -157,6 +158,8 @@ def sse_content(lines: Any) -> str:
                 parts.append(str(x))
     if not done:
         raise ValueError("the stream ended without [DONE]")
+    if not parts:       # e10s 2026-12-19: some streams end after about 2 minutes with no content at all; tried again
+        raise ValueError("the stream carried no content")
     return "".join(parts)
 
 

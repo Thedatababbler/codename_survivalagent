@@ -402,6 +402,7 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
         and pat.client == "c" and pat.budget == "b"
         and 'complete = E10.patient(complete, out / "pauses.jsonl", a.quota_wait, E10.probe_model)' in drv)
     from survival.lh import backends as BK
+    from survival import cost as COST_
     chunk = lambda x: 'data: ' + json.dumps({"choices": [{"index": 0, "delta": {"content": x}, "finish_reason": None}]})  # noqa: E731
     good = [b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}', b"", chunk("def ").encode(), b": keep-alive",
             chunk("f(x):").encode(), b'data: {"choices":[],"usage":{"prompt_tokens":3}}', b"data: [DONE]", chunk("after").encode()]
@@ -410,8 +411,24 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
         cut = False
     except ValueError:
         cut = True
-    checks["streamed reply (e10s evolver from 2026-12-19): the delta contents are joined up to [DONE]; a stream cut before [DONE] is a broken body; the transport streams only when the request asks for it"] = (
-        BK.sse_content(good) == "def f(x):" and cut and 'if request.get("stream"):' in (ROOT / "src" / "survival" / "lh" / "backends.py").read_text())
+    try:
+        BK.sse_content([b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}', b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"x"}}]}', b"data: [DONE]"])
+        empty = False
+    except ValueError:
+        empty = True
+    tries = []
+
+    def flaky_stream(req):
+        tries.append(1)
+        if len(tries) < 3:
+            return BK.sse_content([b"data: [DONE]"])
+        return BK.sse_content([chunk("fine").encode(), b"data: [DONE]"])
+    ec = BK.evolver_complete(work / "stream_ledger.jsonl", prices=COST_.load(), transport=flaky_stream,
+                             overrides={"backend": "proxy", "model": "claude-sonnet-5-5", "tokenizer": "tiktoken:o200k_base", "sampling": {"stream": True}, "max_output_tokens": 50})
+    ec.client.sleep = lambda s: None
+    got_stream = ec([{"role": "user", "content": "x"}])[0]
+    checks["streamed reply (e10s evolver from 2026-12-19): the delta contents are joined up to [DONE]; a stream cut before [DONE] or without any content is a broken body and is tried again; the transport streams only when the request asks for it"] = (
+        BK.sse_content(good) == "def f(x):" and cut and empty and got_stream == "fine" and len(tries) == 3 and 'if request.get("stream"):' in (ROOT / "src" / "survival" / "lh" / "backends.py").read_text())
     from survival import cost as COST
     e10 = json.loads((ROOT / "configs" / "cb_evolution_e10.json").read_text())
     e10s = json.loads((ROOT / "configs" / "cb_evolution_e10s.json").read_text())

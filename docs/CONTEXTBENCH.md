@@ -2820,3 +2820,4 @@ e6 以来由用户指示引起的规则、接口说明、门槛、题目集合�
 - 改动：`src/survival/lh/backends.py` 的 HTTP 传输在请求带 `stream: true` 时按 SSE 拼出 `delta.content`（没有 `[DONE]` 视为坏响应，按原规则重试）；不带时与原来逐字节相同。`configs/cb_evolution_e10s.json` 的进化者 `sampling` 改为 `{"stream": true}`。正对照 e10 46/46、本地栈 49/49、成本 38/38。
 - 这两代不是进化者的提案问题：记录移到 `outputs/aborted/e10s-sonnet-evolver-empty-replies/`，代数与"连续作废"计数归零，原因写进状态（`archived`）。进化者那两次调用仍记在账本里（输入 67,253，输出 0）。
 - **人工干预记录**：发生在 Sonnet 进化者的第一代之前，只改传输方式，不改提示、门、题目。
+- 补充（同日）：改用流式后仍有一次在约 2 分 11 秒时返回了空内容（20:46Z），用同一份请求连试 3 次（curl、urllib、`Client.call`）都在 49–113 秒内正常返回，像是轮流分到某个账号时代理给了空回复。现在一段内容都没有的流视为坏响应，按原规则重试（最多 5 次）。第三次空回复留下的 g01 记录同样移到 `outputs/aborted/e10s-sonnet-evolver-empty-replies/`。此时 8318 已由用户升级（`/root/cli-proxy-v8`，20:47Z 起）。

@@ -87,6 +87,8 @@ def main() -> int:
               "result_max_tokens": hs["result_max_tokens"], "spawns_per_handoff": POLICY.SPAWNS_PER_HANDOFF, "summarize_calls": POLICY.SUMMARIZE_CALLS,
               "summary_share": POLICY.SUMMARY_SHARE, "decides_per_call": POLICY.DECIDES_PER_CALL, "compressions_pool": RUN.RunConfig(tokens=1).compressions}
     complete = evolver_complete(out / "evolver_ledger.jsonl", prices=prices, overrides=cfg["evolver"])
+    if cfg["evolver"]["model"] == cfg["models"]["executor"]:     # e10s from 2026-12-19: the probe of the executor's model is the evolver's
+        complete = E10.patient(complete, out / "pauses.jsonl", a.quota_wait, E10.probe_model)
     rounds: list[str] = []
 
     def one_run(cid: str, sdir: Path, family: str, plevel: str, seed: int, cap: int, batch_cap: int, limit: float) -> tuple[list[dict], str]:

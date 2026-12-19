@@ -1,5 +1,5 @@
 {
- "_comment": "Evolution e10s: e10 run again with claude-sonnet-5-5 as the executor, the summaries and the sub-agent (user decision 2026-12-18; docs/survival_local_handoff.md section 30; docs/CONTEXTBENCH.md section 39). Everything else is e10's (configs/cb_evolution_e10.json): parent pi_0, the evolver's history empty, the four kinds A-D and their items and seeds, the tiers W = 3 x C and T = 0.5 x C with C measured again (pi_0, two runs under the limit 1e9), the gates, the spending check, the branch-coverage rule with the 2026-12-18 exemption, patience, the cap of 350M. The evolver stays gpt-6.2-sol. tools.spawn's `cheap` and `strong` models stay as in configs/contextbench.yaml. Price of claude-sonnet-5-5 set equal to gpt-5.6-luna's by the user (token use is what is looked at; a cost is not dollars). Token counting and windows stay o200k. `run_tokens` (a run's safety cap, not a setting of the experiment) is twice e10's, since Sonnet's token use is not known yet; `expect` is e10's (only used to plan batches). When every account is at its usage limit (a call given up on HTTP 429) the driver pauses, probes every 30 minutes and makes the run again. Not to be used: K8-C60, seeds from 2001 up, 6001-6002.",
+ "_comment": "Evolution e10s: e10 run again with claude-sonnet-5-5 as the executor, the summaries and the sub-agent (user decision 2026-12-18; docs/survival_local_handoff.md section 30; docs/CONTEXTBENCH.md section 39). Everything else is e10's (configs/cb_evolution_e10.json): parent pi_0, the evolver's history empty, the four kinds A-D and their items and seeds, the tiers W = 3 x C and T = 0.5 x C with C measured again (pi_0, two runs under the limit 1e9), the gates, the spending check, the branch-coverage rule with the 2026-12-18 exemption, patience, the cap of 350M. The evolver stays gpt-6.2-sol. tools.spawn's `cheap` and `strong` models stay as in configs/contextbench.yaml. Price of claude-sonnet-5-5 set equal to gpt-5.6-luna's by the user (token use is what is looked at; a cost is not dollars). Token counting and windows stay o200k. `run_tokens` (a run's safety cap, not a setting of the experiment) is twice e10's, since Sonnet's token use is not known yet; `expect` is e10's (only used to plan batches). When every account is at its usage limit (a call given up on HTTP 429) the driver pauses, probes every 30 minutes and makes the run again. Not to be used: K8-C60, seeds from 2001 up, 6001-6002. From 2026-12-19 (user: 换) the evolver is claude-sonnet-5-5 too: the generations proposed by gpt-6.2-sol (g01-g07) were archived to outputs/aborted/e10s-gpt-evolver and the evolution starts again from pi_0 on the same C and baseline; their tokens still count against the cap; an evolver call given up on HTTP 429 pauses and probes like a run (docs/CONTEXTBENCH.md section 39.2).",
  "settings": {
   "items": {
    "A1": {
@@ -111,7 +111,7 @@
  },
  "evolver": {
   "backend": "proxy",
-  "model": "gpt-6.2-sol",
+  "model": "claude-sonnet-5-5",
   "tokenizer": "tiktoken:o200k_base",
   "sampling": {},
   "max_output_tokens": 16000

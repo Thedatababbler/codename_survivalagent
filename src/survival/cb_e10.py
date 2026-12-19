@@ -221,6 +221,11 @@ class E10(E9.E9):
         self.system = system_prompt(self.interface, s)
         self.save()
 
+    def used_tokens(self) -> int:
+        """As e9, plus the tokens of generations moved out of this evolution (``archived_tokens``, e10s 2026-12-19:
+        the generations proposed by gpt-6.2-sol were archived and still count against the cap)."""
+        return super().used_tokens() + int(self.state.get("archived_tokens", 0))
+
     def set_specs(self) -> None:
         sel, cal = task_specs(self.s, self.state.get("C") or None)
         self.sel, self.cal = sel, cal
@@ -521,6 +526,45 @@ def lost_run_tokens(seed_dir: Path, known: set) -> tuple[int, list[str]]:
         n += sum(int(e.get("prompt_tokens") or 0) for e in ev if e.get("event") == "charge")
         dirs.append(str(d))
     return n, dirs
+
+
+def patient(complete: Any, log: Path, every: int, probe: Any, sleep: Any = time.sleep) -> Any:
+    """The evolver's ``complete`` that pauses instead of failing when the call is given up on HTTP 429 (every account
+    at its usage limit): ``wait_for_quota`` until ``probe()`` answers, then the same call again. Any other error is
+    raised as before."""
+    def call(messages: list[dict[str, Any]], **kw: Any) -> Any:
+        while True:
+            try:
+                return complete(messages, **kw)
+            except Exception as e:  # noqa: BLE001 - only a 429 waits; the rest is raised
+                if "429" not in str(e):
+                    raise
+                wait_for_quota(log, "evolver", [], every, probe, sleep)
+    for k in ("client", "budget"):
+        if hasattr(complete, k):
+            setattr(call, k, getattr(complete, k))
+    return call
+
+
+def archive_generations(state: dict[str, Any], keep: tuple[str, ...] = ("c0", "p0")) -> dict[str, Any]:
+    """The state with every combination but ``keep`` taken out (e10s 2026-12-19: the evolver changed, the
+    generations start again from pi_0 on the same C and baseline). The tokens of the removed runs, and of their
+    lost runs, are added to ``archived_tokens`` so that they still count against the cap. Returns what was taken out."""
+    gone = {c: v for c, v in state["combos"].items() if c not in keep}
+    toks = sum(int(r["prompt_tokens"]) for c in gone.values() for rs in c["runs"].values() for r in rs if not r.get("adopted"))
+    toks += sum(int(x.get("tokens_counted", 0)) for x in state.get("lost", []) if x.get("combination") not in keep)
+    out = {"combos": gone, "tokens": toks, "evolver": dict(state.get("evolver", {})), "history": list(state.get("history", [])),
+           "frontier": list(state.get("frontier", [])), "generation": state.get("generation", 0)}
+    state["combos"] = {c: v for c, v in state["combos"].items() if c in keep}
+    state["archived_tokens"] = int(state.get("archived_tokens", 0)) + toks
+    for k in ("lost", "warnings", "long_replies"):
+        state[k] = [x for x in state.get(k, []) if x.get("combination") in keep]
+    state.update({"frontier": ["p0"], "generation": 0, "no_change": 0, "history": [], "invalid_in_a_row": 0, "stopped": "",
+                  "evolver": {"calls": 0, "input_tokens": 0, "output_tokens": 0}})
+    state.pop("pending", None)
+    state["handoffs"] = sum(f["note"]["handoffs"] for c in state["combos"].values() for rs in c["runs"].values() for f in rs if "note" in f)
+    state["handoffs_failed"] = sum(f["note"]["handoffs_failed"] for c in state["combos"].values() for rs in c["runs"].values() for f in rs if "note" in f)
+    return out
 
 
 def quota_exhausted(run_dirs: list[Path]) -> bool:

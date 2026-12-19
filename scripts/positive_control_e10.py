@@ -359,6 +359,48 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
     checks["lost runs: only a run directory without a result counts (its ledger's tokens); runs.jsonl and finished or known runs do not"] = (
         (n, dirs) == (1234, [str(seed_dir / "rcut")]) and (n2, dirs2) == (0, []) and (n3, dirs3) == (0, [])
         and "E10.lost_run_tokens(" in drv)
+    # the evolver changed to Sonnet (2026-12-19): the archive of the generations, the cap still counting them, the patient evolver
+    st = {"combos": {"c0": {"runs": {"L:1": [{"prompt_tokens": 5, "note": {"handoffs": 0, "handoffs_failed": 0}}]}},
+                     "p0": {"runs": {"L:1": [{"prompt_tokens": 7, "note": {"handoffs": 1, "handoffs_failed": 0}}]}},
+                     "g01": {"runs": {"L:1": [{"prompt_tokens": 100, "note": {"handoffs": 2, "handoffs_failed": 1}}, {"prompt_tokens": 9, "adopted": True, "note": {"handoffs": 0, "handoffs_failed": 0}}]}},
+                     "g02": {"runs": {"L:1": [{"prompt_tokens": 1000, "note": {"handoffs": 0, "handoffs_failed": 0}}]}}},
+          "lost": [{"combination": "g02", "tokens_counted": 30}, {"combination": "p0", "tokens_counted": 4}],
+          "warnings": [{"combination": "g01"}, {"combination": "p0"}], "long_replies": [{"combination": "g02"}],
+          "frontier": ["p0", "g02"], "generation": 7, "no_change": 3, "history": [{"generation": "g01"}], "invalid_in_a_row": 1,
+          "stopped": "x", "pending": {"cid": "g08"}, "evolver": {"calls": 9, "input_tokens": 1, "output_tokens": 2}, "handoffs": 3, "handoffs_failed": 1}
+    gone = E10.archive_generations(st)
+    fake = E10.E10.__new__(E10.E10)
+    fake.state = st
+    checks["archive: only c0 and p0 stay; the moved runs' tokens (adopted ones not) and their lost runs' tokens still count against the cap; the evolution starts again from pi_0"] = (
+        set(st["combos"]) == {"c0", "p0"} and gone["tokens"] == 1130 and st["archived_tokens"] == 1130 and set(gone["combos"]) == {"g01", "g02"}
+        and fake.used_tokens() == 5 + 7 + 4 + 1130 and st["frontier"] == ["p0"] and st["generation"] == 0 and st["no_change"] == 0
+        and st["history"] == [] and st["invalid_in_a_row"] == 0 and st["stopped"] == "" and "pending" not in st
+        and st["evolver"] == {"calls": 0, "input_tokens": 0, "output_tokens": 0} and st["handoffs"] == 1 and st["handoffs_failed"] == 0
+        and st["lost"] == [{"combination": "p0", "tokens_counted": 4}] and st["warnings"] == [{"combination": "p0"}] and st["long_replies"] == [])
+    calls, probes = [], []
+
+    def flaky(messages, **kw):
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("evolver: no reply after 5 attempts (HTTPError: HTTP Error 429: Too Many Requests)")
+        return ("reply", 1, 2)
+    flaky.client, flaky.budget = "c", "b"
+    plog = work / "evolver_pauses.jsonl"
+    pat = E10.patient(flaky, plog, 7, lambda: probes.append(1) or len(probes) % 2 == 0, sleep=lambda s: None)
+    got = pat([{"role": "user", "content": "x"}])
+    events = [json.loads(x)["event"] for x in plog.read_text().splitlines()]
+
+    def broken(messages, **kw):
+        raise RuntimeError("evolver: no reply after 5 attempts (HTTPError: HTTP Error 500)")
+    try:
+        E10.patient(broken, plog, 7, lambda: True, sleep=lambda s: None)([])
+        other = False
+    except RuntimeError:
+        other = True
+    checks["patient evolver: a call given up on 429 waits (paused, probes until one answers, resumed) and is made again; any other error is raised; the ledger and budget stay reachable"] = (
+        got == ("reply", 1, 2) and len(calls) == 3 and events.count("paused") == 2 and events.count("resumed") == 2 and other
+        and pat.client == "c" and pat.budget == "b"
+        and 'complete = E10.patient(complete, out / "pauses.jsonl", a.quota_wait, E10.probe_model)' in drv)
     from survival import cost as COST
     e10 = json.loads((ROOT / "configs" / "cb_evolution_e10.json").read_text())
     e10s = json.loads((ROOT / "configs" / "cb_evolution_e10s.json").read_text())
@@ -369,8 +411,8 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
     checks["e10s: its cap is 700M (user 2026-12-19), e10's stays 350M"] = cap10s == 700_000_000 and s10.pop("max_tokens") == 350_000_000
     E10.check_settings({**E10.SETTINGS, **e10s["settings"]})
     prices = COST.load()
-    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the three models, the runs' safety cap and the cap of the evolution differ; every model is priced"] = (
-        s10 == s10s and items10 == items10s and e10["evolver"] == e10s["evolver"] and e10["evolver_may_not_read"] == e10s["evolver_may_not_read"]
+    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the four models (executor, summary, sub-agent, evolver from 2026-12-19), the runs' safety cap and the cap of the evolution differ; every model is priced"] = (
+        s10 == s10s and items10 == items10s and {k: v for k, v in e10["evolver"].items() if k != "model"} == {k: v for k, v in e10s["evolver"].items() if k != "model"} and e10s["evolver"]["model"] == "claude-sonnet-5-5" and e10["evolver_may_not_read"] == e10s["evolver_may_not_read"]
         and e10["pi0_files"] == e10s["pi0_files"] and set(e10s["models"].values()) == {"claude-sonnet-5-5"}
         and all(prices.of(m) for m in ["claude-sonnet-5-5", e10s["evolver"]["model"]]))
 

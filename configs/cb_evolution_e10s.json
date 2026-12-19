@@ -113,7 +113,7 @@
   "backend": "proxy",
   "model": "claude-sonnet-5-5",
   "tokenizer": "tiktoken:o200k_base",
-  "sampling": {},
+  "sampling": {"stream": true},
   "max_output_tokens": 16000
  },
  "evolver_may_not_read": [

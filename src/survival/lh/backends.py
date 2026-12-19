@@ -131,9 +131,33 @@ def http_transport(r: Role, timeout: float) -> Transport:
     def send(request: dict[str, Any]) -> str:
         req = urllib.request.Request(r.url, data=json.dumps(request).encode("utf-8"), headers=r.headers, method="POST")
         with opener.open(req, timeout=timeout) as resp:
+            if request.get("stream"):                 # a role whose sampling asks for streaming (e10s's evolver, 2026-12-19)
+                return sse_content(resp)
             body = json.loads(resp.read().decode("utf-8"))
         return str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
     return send
+
+
+def sse_content(lines: Any) -> str:
+    """The reply of a streamed chat completion: the ``delta.content`` of every ``data:`` line, joined. A stream
+    without a ``[DONE]`` line, or with a line that is not JSON, is a broken body (ValueError)."""
+    parts: list[str] = []
+    done = False
+    for raw in lines:
+        line = (raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)).strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            done = True
+            break
+        for c in json.loads(data).get("choices") or []:
+            x = (c.get("delta") or {}).get("content")
+            if x:
+                parts.append(str(x))
+    if not done:
+        raise ValueError("the stream ended without [DONE]")
+    return "".join(parts)
 
 
 class Ledger:

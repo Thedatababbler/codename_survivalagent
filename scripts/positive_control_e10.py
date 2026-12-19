@@ -401,6 +401,17 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
         got == ("reply", 1, 2) and len(calls) == 3 and events.count("paused") == 2 and events.count("resumed") == 2 and other
         and pat.client == "c" and pat.budget == "b"
         and 'complete = E10.patient(complete, out / "pauses.jsonl", a.quota_wait, E10.probe_model)' in drv)
+    from survival.lh import backends as BK
+    chunk = lambda x: 'data: ' + json.dumps({"choices": [{"index": 0, "delta": {"content": x}, "finish_reason": None}]})  # noqa: E731
+    good = [b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}', b"", chunk("def ").encode(), b": keep-alive",
+            chunk("f(x):").encode(), b'data: {"choices":[],"usage":{"prompt_tokens":3}}', b"data: [DONE]", chunk("after").encode()]
+    try:
+        BK.sse_content([chunk("half").encode()])
+        cut = False
+    except ValueError:
+        cut = True
+    checks["streamed reply (e10s evolver from 2026-12-19): the delta contents are joined up to [DONE]; a stream cut before [DONE] is a broken body; the transport streams only when the request asks for it"] = (
+        BK.sse_content(good) == "def f(x):" and cut and 'if request.get("stream"):' in (ROOT / "src" / "survival" / "lh" / "backends.py").read_text())
     from survival import cost as COST
     e10 = json.loads((ROOT / "configs" / "cb_evolution_e10.json").read_text())
     e10s = json.loads((ROOT / "configs" / "cb_evolution_e10s.json").read_text())
@@ -411,8 +422,8 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
     checks["e10s: its cap is 700M (user 2026-12-19), e10's stays 350M"] = cap10s == 700_000_000 and s10.pop("max_tokens") == 350_000_000
     E10.check_settings({**E10.SETTINGS, **e10s["settings"]})
     prices = COST.load()
-    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the four models (executor, summary, sub-agent, evolver from 2026-12-19), the runs' safety cap and the cap of the evolution differ; every model is priced"] = (
-        s10 == s10s and items10 == items10s and {k: v for k, v in e10["evolver"].items() if k != "model"} == {k: v for k, v in e10s["evolver"].items() if k != "model"} and e10s["evolver"]["model"] == "claude-sonnet-5-5" and e10["evolver_may_not_read"] == e10s["evolver_may_not_read"]
+    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the four models (executor, summary, sub-agent, evolver from 2026-12-19; the evolver streams), the runs' safety cap and the cap of the evolution differ; every model is priced"] = (
+        s10 == s10s and items10 == items10s and {k: v for k, v in e10["evolver"].items() if k not in ("model", "sampling")} == {k: v for k, v in e10s["evolver"].items() if k not in ("model", "sampling")} and e10s["evolver"]["model"] == "claude-sonnet-5-5" and e10s["evolver"]["sampling"] == {"stream": True} and e10["evolver"]["sampling"] == {} and e10["evolver_may_not_read"] == e10s["evolver_may_not_read"]
         and e10["pi0_files"] == e10s["pi0_files"] and set(e10s["models"].values()) == {"claude-sonnet-5-5"}
         and all(prices.of(m) for m in ["claude-sonnet-5-5", e10s["evolver"]["model"]]))
 

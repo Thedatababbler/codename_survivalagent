@@ -2798,3 +2798,10 @@ e6 以来由用户指示引起的规则、接口说明、门槛、题目集合�
 - 额度：8318 轮流使用 4 个 Claude 账号，单个账号到上限时由代理换下一个。一次运行因 429 重试用尽而没有结果，说明所有账号都到了上限：驱动暂停，每 30 分钟用一次极小的调用探测，通了就按同一道题、同一组重跑（`outputs/cb_evo/e10s/pauses.jsonl`）；没有结果的运行按账本的实际用量计入上限。
 - 代码：`scripts/cb_e10.py` 加 `--config`、`--quota-wait`；`src/survival/cb_e10.py` 加 `quota_exhausted`、`probe_model`、`wait_for_quota`；`src/survival/cb_run.py` 的 `handoff_settings` 认环境变量 `SURVIVAL_SUBAGENT_MODEL`（由驱动按配置的 `models.subagent` 设置；不设时与以前相同）。
 - 12-18 22:09Z 第一次启动（e4bc8c3）的运行实际调用的是 `gpt-5.6-luna`：`cb_run.py` 读运行目录的 `.env` 时把 `UNIT_MODEL` 改回了 luna。luna 账号当时在冷却，6 次运行第一次调用就 429，0 次调用成功，没有花额度。我按进程号停掉了驱动与这 6 次运行，目录移到 `outputs/aborted/e10s-20261218-wrong-model/`。修正：驱动另设 `SURVIVAL_EXECUTOR_MODEL`，`cb_run.py` 读完 `.env` 后用它覆盖 `UNIT_MODEL`（`cb_run.executor_model_override`；不设时不变）；正对照新增一项（e10 41/41，ContextBench 78/78）。
+
+### 39.1 上限提高到 7 亿（2026-12-19，用户决定原文见 `docs/survival_local_handoff.md` §31）
+
+- 改动之前的状态：第 4 代在跑（父代 g02），e10s 已用约 2.89 亿 / 3.5 亿。Sonnet 每次运行的用量约为 luna 的 3 倍：定 C 5055 万（e10 是 1566 万），父代基线 7800 万（e10 是 2332 万），每代 2800 万到 6000 万。
+- 改动：`configs/cb_evolution_e10s.json` 的 `max_tokens` 从 350,000,000 改为 700,000,000，其余不变。驱动续跑时从配置读入上限，所以在当前这一代按旧上限停下之后，用新提交 `--resume` 续跑，原因记入状态。正在跑的驱动不改。
+- **人工干预记录**：发生在第 4 代进行中、第 5 代之前；只改总额度，不改门、题目、档位、接口说明。
+- 同一次提交修了一处记账：驱动统计"没有结果的运行"时，`r*` 把每道题目录下的 `runs.jsonl` 文件也算了进去，每道题多记一条 0 token 的丢失运行（e10 与 e10s 都有）。这些条目不影响上限、门与停止条件。现在只算目录（`cb_e10.lost_run_tokens`），正对照加一项，e10 43/43。

@@ -342,15 +342,34 @@ def sonnet_part(work: Path, checks: dict[str, bool]) -> None:
     runner = (ROOT / "scripts" / "cb_run.py").read_text()
     checks["executor model: SURVIVAL_EXECUTOR_MODEL wins over the .env's UNIT_MODEL, applied right after the .env is read; unset changes nothing; the driver sets it"] = (
         same and over and "    load_env()\n    RUN.executor_model_override()" in runner and 'os.environ["SURVIVAL_EXECUTOR_MODEL"] = cfg["models"]["executor"]' in drv)
+    seed_dir = work / "lost-seed"
+    (seed_dir / "rdone").mkdir(parents=True)
+    (seed_dir / "rdone" / "result.json").write_text("{}")
+    (seed_dir / "rdone" / "ledger.json").write_text(json.dumps({"events": [{"event": "charge", "prompt_tokens": 7}]}))
+    (seed_dir / "rcut").mkdir()
+    (seed_dir / "rcut" / "ledger.json").write_text(json.dumps({"events": [{"event": "charge", "prompt_tokens": 1000}, {"event": "charge", "prompt_tokens": 234}]}))
+    (seed_dir / "runs.jsonl").write_text("{}\n")
+    n, dirs = E10.lost_run_tokens(seed_dir, set())
+    n2, dirs2 = E10.lost_run_tokens(seed_dir, {str(seed_dir / "rcut")})
+    clean = work / "clean-seed"
+    (clean / "rdone").mkdir(parents=True)
+    (clean / "rdone" / "result.json").write_text("{}")
+    (clean / "runs.jsonl").write_text("{}\n")
+    n3, dirs3 = E10.lost_run_tokens(clean, set())
+    checks["lost runs: only a run directory without a result counts (its ledger's tokens); runs.jsonl and finished or known runs do not"] = (
+        (n, dirs) == (1234, [str(seed_dir / "rcut")]) and (n2, dirs2) == (0, []) and (n3, dirs3) == (0, [])
+        and "E10.lost_run_tokens(" in drv)
     from survival import cost as COST
     e10 = json.loads((ROOT / "configs" / "cb_evolution_e10.json").read_text())
     e10s = json.loads((ROOT / "configs" / "cb_evolution_e10s.json").read_text())
     s10, s10s = dict(e10["settings"]), dict(e10s["settings"])
     items10 = {k: {kk: vv for kk, vv in v.items() if kk != "run_tokens"} for k, v in s10.pop("items").items()}
     items10s = {k: {kk: vv for kk, vv in v.items() if kk != "run_tokens"} for k, v in s10s.pop("items").items()}
+    cap10s = s10s.pop("max_tokens")                     # raised from 350M to 700M by the user on 2026-12-19
+    checks["e10s: its cap is 700M (user 2026-12-19), e10's stays 350M"] = cap10s == 700_000_000 and s10.pop("max_tokens") == 350_000_000
     E10.check_settings({**E10.SETTINGS, **e10s["settings"]})
     prices = COST.load()
-    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the three models and the runs' safety cap differ; every model is priced"] = (
+    checks["e10s: the same settings, items, seeds, evolver and forbidden material as e10; only the three models, the runs' safety cap and the cap of the evolution differ; every model is priced"] = (
         s10 == s10s and items10 == items10s and e10["evolver"] == e10s["evolver"] and e10["evolver_may_not_read"] == e10s["evolver_may_not_read"]
         and e10["pi0_files"] == e10s["pi0_files"] and set(e10s["models"].values()) == {"claude-sonnet-5-5"}
         and all(prices.of(m) for m in ["claude-sonnet-5-5", e10s["evolver"]["model"]]))

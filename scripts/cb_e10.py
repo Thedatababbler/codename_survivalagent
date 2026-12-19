@@ -131,17 +131,7 @@ def main() -> int:
 
     def lost_tokens(cid: str, plevel: str, seed: int, known: set) -> tuple[int, list[str]]:
         """The prompt tokens booked in the ledgers of this seed's run directories that have no result."""
-        n, dirs = 0, []
-        for d in sorted((RUN.OUT / f"{out.name}-{cid}-{plevel}-s{seed}").glob("r*")):
-            if (d / "result.json").is_file() or str(d) in known:
-                continue
-            try:
-                ev = json.loads((d / "ledger.json").read_text()).get("events", [])
-            except (OSError, ValueError):
-                ev = []
-            n += sum(int(e.get("prompt_tokens") or 0) for e in ev if e.get("event") == "charge")
-            dirs.append(str(d))
-        return n, dirs
+        return E10.lost_run_tokens(RUN.OUT / f"{out.name}-{cid}-{plevel}-s{seed}", known)
 
     evo = E10.E10(out, forbidden=globbed(cfg["evolver_may_not_read"], "what the evolver may not read"), allowed=[ROOT / p for p in cfg["pi0_files"]],
                   complete=complete, run_batch=run_batch, parent_skills=PARENT, prices=prices, models=models, limits=limits, settings=s,

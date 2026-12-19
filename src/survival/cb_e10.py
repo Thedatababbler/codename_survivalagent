@@ -505,6 +505,24 @@ class E10(E9.E9):
 
 # --- waiting while every account is at its usage limit (2026-12-18, the Sonnet rerun) ---------------------------------
 
+def lost_run_tokens(seed_dir: Path, known: set) -> tuple[int, list[str]]:
+    """Prompt tokens booked in the ledgers of the run directories under `seed_dir` that have no result.
+
+    Only directories count: `r*` also matches the `runs.jsonl` file next to them (before 2026-12-19 that file was
+    recorded as a lost run with 0 tokens)."""
+    n, dirs = 0, []
+    for d in sorted(seed_dir.glob("r*")):
+        if not d.is_dir() or (d / "result.json").is_file() or str(d) in known:
+            continue
+        try:
+            ev = json.loads((d / "ledger.json").read_text()).get("events", [])
+        except (OSError, ValueError):
+            ev = []
+        n += sum(int(e.get("prompt_tokens") or 0) for e in ev if e.get("event") == "charge")
+        dirs.append(str(d))
+    return n, dirs
+
+
 def quota_exhausted(run_dirs: list[Path]) -> bool:
     """True when a run without a result gave up a call on HTTP 429: the proxy tries every account before it answers
     429, so a call given up on 429 means every account is at its limit. Runs with a result never count."""

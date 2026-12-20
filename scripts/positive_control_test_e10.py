@@ -132,6 +132,30 @@ def main() -> int:
             ok("a run without a result counts what its ledger booked", T.used(small, o) == 200 + 777 and len(T.lost_tokens(small, o)) == 1)
         finally:
             RUN.OUT = old
+    # 2026-12-20: no cap, a later commit, and the same test with claude-sonnet-5-5
+    ok("max_tokens null = no cap; a number stays a cap", T.cap_of(CFG) is None and T.cap_of({"max_tokens": 340000000}) == 340000000)
+    S = json.loads((ROOT / "configs" / "cb_test_e10s.json").read_text())
+    T.check(S)
+    scal, smain = T.plan(S)
+    strip = lambda c: {k: v for k, v in c.items() if k not in ("_comment", "models", "groups", "candidates", "levels")}  # noqa: E731
+    same_items = all({k: v for k, v in S["levels"][lv].items() if k not in ("run_tokens", "expect")} == {k: v for k, v in x.items() if k not in ("run_tokens", "expect")}
+                     for lv, x in CFG["levels"].items()) and S["levels"].keys() == CFG["levels"].keys()
+    ok("Sonnet test: the luna test's instances, seeds, repeats, limits and rules; only models, groups, run_tokens and expect differ",
+       same_items and strip(S) == strip(CFG) and all(S["levels"][lv]["run_tokens"] == 2 * x["run_tokens"] for lv, x in CFG["levels"].items()))
+    ok("Sonnet test: claude-sonnet-5-5 runs and summarizes; groups pi0, none, g04s; candidate g04s",
+       S["models"] == {"executor": "claude-sonnet-5-5", "summary": "claude-sonnet-5-5"} and [g["name"] for g in S["groups"]] == ["pi0", "none", "g04s"] and S["candidates"] == ["g04s"])
+    ok("Sonnet test: 36 calibration runs and 3 x 18 x 2 + 3 x 4 x 2 x 2 = 156 group runs", len(scal) == 36 and len(smain) == 156, f"{len(scal)} {len(smain)}")
+    ssrc = ROOT.parent / "survival-test" / "outputs" / "cb_evo" / "e10s" / "combos" / "g04"
+    ok("g04s = e10s's combination g04 (Sonnet evolver), byte for byte", not ssrc.is_dir() or tree_hash(ssrc) == tree_hash(ROOT / "configs" / "cb_skills_e10s_g04"))
+    from survival import cost as COST
+    from survival.skills import load_skillset
+    from survival import cb_policy as POLICY
+    POLICY.functions_of(load_skillset(ROOT / "configs" / "cb_skills_e10s_g04"))
+    COST.load().of("claude-sonnet-5-5")
+    ok("g04s loads; claude-sonnet-5-5 has a price", True)
+    ok("a later commit: the config may differ in its cap and comment only",
+       T.config_moves_ok(CFG, {**CFG, "max_tokens": 340000000, "_comment": "x"}) and not T.config_moves_ok(CFG, {**CFG, "tiers": {"W": 3.0, "T": 0.4}})
+       and not T.config_moves_ok(CFG, {**CFG, "models": S["models"]}))
     bad = [r for r in results if not r[1]]
     for name, good, detail in results:
         print(("PASS " if good else "FAIL ") + name + (f"  [{detail}]" if detail and not good else ""))

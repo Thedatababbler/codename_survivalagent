@@ -1,0 +1,147 @@
+{
+ "_comment": "The same test with claude-sonnet-5-5 (user 2026-12-20: 跑完luna再把sonnet版本用sonnet进化的方法去跑检测的实验也安排上; docs/survival_local_handoff.md section 34; docs/CONTEXTBENCH.md section 40.2). Made after the luna test (configs/cb_test_e10.json) is done, from the same commit. Everything is that test's (the eighteen instances from seed 4101, W = 3 x C and T = 0.5 x C with C measured again for this model, three runs per group and limit of the repeated seeds, cost by the program's counter, the service's cost beside it, sub-agents not dealt with) but: executor and summaries claude-sonnet-5-5 (its price set equal to gpt-5.6-luna's by the user on 2026-12-18; a cost is not dollars); groups pi0, none and g04s, the final frontier of e10s with the Sonnet evolver (configs/cb_skills_e10s_g04, copied from outputs/cb_evo/e10s/combos/g04). No cap (`max_tokens` null). `run_tokens` (a run's safety cap) is twice the luna test's, as in e10s; `expect` (planning only) is the mean prompt tokens of e10s's runs of the level under the same limit (K8-C60: K8-C48's times 60/48). A usage limit on every account pauses and probes every 30 minutes.",
+ "test": true,
+ "models": {
+  "executor": "claude-sonnet-5-5",
+  "summary": "claude-sonnet-5-5"
+ },
+ "groups": [
+  {
+   "name": "pi0",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_pi0"
+  },
+  {
+   "name": "none",
+   "arm": "none",
+   "skills": ""
+  },
+  {
+   "name": "g04s",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e10s_g04"
+  }
+ ],
+ "candidates": [
+  "g04s"
+ ],
+ "levels": {
+  "K6-C36": {
+   "family": "needle_retention",
+   "kind": "A",
+   "seeds": [
+    4101,
+    4102
+   ],
+   "repeat": [],
+   "run_tokens": 5200000,
+   "expect": {
+    "C": 1157163,
+    "W": 1152000,
+    "T": 599663
+   }
+  },
+  "K8-C48": {
+   "family": "needle_retention",
+   "kind": "A",
+   "seeds": [
+    4101,
+    4102
+   ],
+   "repeat": [],
+   "run_tokens": 7000000,
+   "expect": {
+    "C": 1591953,
+    "W": 1598390,
+    "T": 824922
+   }
+  },
+  "K8-C60": {
+   "family": "needle_retention",
+   "kind": "A",
+   "seeds": [
+    4101,
+    4102
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 9000000,
+   "expect": {
+    "C": 1989941,
+    "W": 1997987,
+    "T": 1031152
+   }
+  },
+  "t100": {
+   "family": "sudoku_sketchpad",
+   "kind": "B",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 15400000,
+   "expect": {
+    "C": 2610627,
+    "W": 2539012,
+    "T": 1336257
+   }
+  },
+  "LI2400": {
+   "family": "log_interleaved",
+   "kind": "C",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 20000000,
+   "expect": {
+    "C": 4713495,
+    "W": 3752882,
+    "T": 2176971
+   }
+  },
+  "KI2000": {
+   "family": "kv_interleaved",
+   "kind": "D",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 15400000,
+   "expect": {
+    "C": 3939155,
+    "W": 3263683,
+    "T": 1823536
+   }
+  }
+ },
+ "unseen_level": "K8-C60",
+ "tiers": {
+  "W": 3.0,
+  "T": 0.5
+ },
+ "calibration_reps": 2,
+ "reps_of_repeated": 3,
+ "unlimited_cost": 1000000000.0,
+ "max_handoffs": 1000,
+ "parallel": 6,
+ "quota_probe_seconds": 1800,
+ "fail_in_a_row": 3,
+ "max_tokens": null
+}

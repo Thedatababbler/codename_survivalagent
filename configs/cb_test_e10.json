@@ -1,24 +1,147 @@
 {
- "_comment": "The test after e10 (user decision 2026-12-20, docs/survival_local_handoff.md section 33; plan docs/CONTEXTBENCH.md section 38.6, the full version). Frozen before any of its runs; nothing is added or taken away afterwards. Executor and summaries gpt-5.6-luna, as in e10. Groups: pi0 (configs/cb_skills_pi0), none (no management), g04 (e10's final frontier, configs/cb_skills_e10_g04, copied from outputs/cb_evo/e10/combos/g04), g05e9 (e9's g05, configs/cb_skills_e9_g05; for reference). Eighteen instances with seeds from 4101, which nothing has run: needle_retention K6-C36, K8-C48 and K8-C60 (the level no evolution has used) two each, sudoku_sketchpad t100, log_interleaved LI2400 and kv_interleaved KI2000 (our variants, not ContextBench tasks) four each. C of an instance = the mean cost of two runs of pi0 under a limit never reached (1e9); those runs are pi0's runs with enough budget. Two limits: W = 3 x C, T = 0.5 x C. Every group runs every instance once under each limit; the lowest seed of K8-C60, t100, LI2400 and KI2000 is run three times by every group under each limit. Cost limits and C by the program's counter, as in e10 (o200k input + visible reply; no reasoning tokens); the cost by the service's token counts is reported beside it. Only cost is a hard limit: compactions have the program's pool, handoffs 1000. No 1e9 tier for g04. Sub-agents: not dealt with on this data set (no change of handoff, no forced rule). Cap 340M prompt tokens. Stops only on a CRITICAL breach, the cap, or runs that fail again and again for a reason that is not the service's usage limit (a usage limit pauses: a probe every 30 minutes). `expect`: prompt tokens of one run, the mean of e10's runs of the level under the same limit (K8-C60: e9's runs with enough budget and its test); `run_tokens`: a run's safety cap.",
+ "_comment": "The test after e10 (user decision 2026-12-20, docs/survival_local_handoff.md section 33; plan docs/CONTEXTBENCH.md section 38.6, the full version). Frozen before any of its runs; nothing is added or taken away afterwards. Executor and summaries gpt-5.6-luna, as in e10. Groups: pi0 (configs/cb_skills_pi0), none (no management), g04 (e10's final frontier, configs/cb_skills_e10_g04, copied from outputs/cb_evo/e10/combos/g04), g05e9 (e9's g05, configs/cb_skills_e9_g05; for reference). Eighteen instances with seeds from 4101, which nothing has run: needle_retention K6-C36, K8-C48 and K8-C60 (the level no evolution has used) two each, sudoku_sketchpad t100, log_interleaved LI2400 and kv_interleaved KI2000 (our variants, not ContextBench tasks) four each. C of an instance = the mean cost of two runs of pi0 under a limit never reached (1e9); those runs are pi0's runs with enough budget. Two limits: W = 3 x C, T = 0.5 x C. Every group runs every instance once under each limit; the lowest seed of K8-C60, t100, LI2400 and KI2000 is run three times by every group under each limit. Cost limits and C by the program's counter, as in e10 (o200k input + visible reply; no reasoning tokens); the cost by the service's token counts is reported beside it. Only cost is a hard limit: compactions have the program's pool, handoffs 1000. No 1e9 tier for g04. Sub-agents: not dealt with on this data set (no change of handoff, no forced rule). Cap 340M prompt tokens. Stops only on a CRITICAL breach, the cap, or runs that fail again and again for a reason that is not the service's usage limit (a usage limit pauses: a probe every 30 minutes). `expect`: prompt tokens of one run, the mean of e10's runs of the level under the same limit (K8-C60: e9's runs with enough budget and its test); `run_tokens`: a run's safety cap. Cap taken away by the user on 2026-12-20 (测试不要设置token上限了 放开跑; docs/survival_local_handoff.md section 34): `max_tokens` null = no cap; the driver already running at 733677e with the cap of 340M is taken up at the commit of this change if it stops at that cap (scripts/cb_test_e10.py --move-commit; only the cap and this comment may differ).",
  "test": true,
- "models": {"executor": "gpt-5.6-luna", "summary": "gpt-5.6-luna"},
+ "models": {
+  "executor": "gpt-5.6-luna",
+  "summary": "gpt-5.6-luna"
+ },
  "groups": [
-  {"name": "pi0", "arm": "evolved", "skills": "configs/cb_skills_pi0"},
-  {"name": "none", "arm": "none", "skills": ""},
-  {"name": "g04", "arm": "evolved", "skills": "configs/cb_skills_e10_g04"},
-  {"name": "g05e9", "arm": "evolved", "skills": "configs/cb_skills_e9_g05"}
+  {
+   "name": "pi0",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_pi0"
+  },
+  {
+   "name": "none",
+   "arm": "none",
+   "skills": ""
+  },
+  {
+   "name": "g04",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e10_g04"
+  },
+  {
+   "name": "g05e9",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e9_g05"
+  }
  ],
- "candidates": ["g04", "g05e9"],
+ "candidates": [
+  "g04",
+  "g05e9"
+ ],
  "levels": {
-  "K6-C36": {"family": "needle_retention", "kind": "A", "seeds": [4101, 4102], "repeat": [], "run_tokens": 2600000, "expect": {"C": 680000, "W": 460000, "T": 340000}},
-  "K8-C48": {"family": "needle_retention", "kind": "A", "seeds": [4101, 4102], "repeat": [], "run_tokens": 3500000, "expect": {"C": 880000, "W": 710000, "T": 450000}},
-  "K8-C60": {"family": "needle_retention", "kind": "A", "seeds": [4101, 4102], "repeat": [4101], "run_tokens": 4500000, "expect": {"C": 1110000, "W": 900000, "T": 560000}},
-  "t100": {"family": "sudoku_sketchpad", "kind": "B", "seeds": [4101, 4102, 4103, 4104], "repeat": [4101], "run_tokens": 7700000, "expect": {"C": 2030000, "W": 1660000, "T": 1000000}},
-  "LI2400": {"family": "log_interleaved", "kind": "C", "seeds": [4101, 4102, 4103, 4104], "repeat": [4101], "run_tokens": 10000000, "expect": {"C": 2900000, "W": 1560000, "T": 1440000}},
-  "KI2000": {"family": "kv_interleaved", "kind": "D", "seeds": [4101, 4102, 4103, 4104], "repeat": [4101], "run_tokens": 7700000, "expect": {"C": 2180000, "W": 1290000, "T": 1140000}}
+  "K6-C36": {
+   "family": "needle_retention",
+   "kind": "A",
+   "seeds": [
+    4101,
+    4102
+   ],
+   "repeat": [],
+   "run_tokens": 2600000,
+   "expect": {
+    "C": 680000,
+    "W": 460000,
+    "T": 340000
+   }
+  },
+  "K8-C48": {
+   "family": "needle_retention",
+   "kind": "A",
+   "seeds": [
+    4101,
+    4102
+   ],
+   "repeat": [],
+   "run_tokens": 3500000,
+   "expect": {
+    "C": 880000,
+    "W": 710000,
+    "T": 450000
+   }
+  },
+  "K8-C60": {
+   "family": "needle_retention",
+   "kind": "A",
+   "seeds": [
+    4101,
+    4102
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 4500000,
+   "expect": {
+    "C": 1110000,
+    "W": 900000,
+    "T": 560000
+   }
+  },
+  "t100": {
+   "family": "sudoku_sketchpad",
+   "kind": "B",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 7700000,
+   "expect": {
+    "C": 2030000,
+    "W": 1660000,
+    "T": 1000000
+   }
+  },
+  "LI2400": {
+   "family": "log_interleaved",
+   "kind": "C",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 10000000,
+   "expect": {
+    "C": 2900000,
+    "W": 1560000,
+    "T": 1440000
+   }
+  },
+  "KI2000": {
+   "family": "kv_interleaved",
+   "kind": "D",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 7700000,
+   "expect": {
+    "C": 2180000,
+    "W": 1290000,
+    "T": 1140000
+   }
+  }
  },
  "unseen_level": "K8-C60",
- "tiers": {"W": 3.0, "T": 0.5},
+ "tiers": {
+  "W": 3.0,
+  "T": 0.5
+ },
  "calibration_reps": 2,
  "reps_of_repeated": 3,
  "unlimited_cost": 1000000000.0,
@@ -26,5 +149,5 @@
  "parallel": 6,
  "quota_probe_seconds": 1800,
  "fail_in_a_row": 3,
- "max_tokens": 340000000
+ "max_tokens": null
 }

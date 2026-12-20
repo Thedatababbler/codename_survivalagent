@@ -37,6 +37,11 @@ CAL = "C"
 
 
 # ---------------------------------------------------------------------------------------------- the plan
+def cap_of(cfg: dict) -> int | None:
+    """The token cap of the test; ``max_tokens: null`` = none (user decision 2026-12-20: 测试不要设置token上限了 放开跑)."""
+    return None if cfg.get("max_tokens") is None else int(cfg["max_tokens"])
+
+
 def check(cfg: dict) -> None:
     names = [g["name"] for g in cfg["groups"]]
     if len(set(names)) != len(names) or "pi0" not in names or any(c not in names for c in cfg["candidates"]):
@@ -129,6 +134,41 @@ def used(cfg: dict, out: Path) -> int:
     for f in RUN.OUT.glob(f"{out.name}-*/runs.jsonl"):
         got += sum(int(json.loads(x)["prompt_tokens"]) for x in f.read_text().splitlines())
     return got + sum(r["tokens_counted"] for r in lost_tokens(cfg, out))
+
+
+# ---------------------------------------------------------------------------------------------- taken up at a later commit
+SAME_EXCEPT = ("max_tokens", "_comment")      # what may change in the test's config between two commits of one test
+
+
+def config_moves_ok(old: dict, new: dict) -> bool:
+    """The config of a test may differ between two commits only in its cap and its comment."""
+    strip = lambda c: {k: v for k, v in c.items() if k not in SAME_EXCEPT}  # noqa: E731
+    return strip(old) == strip(new)
+
+
+def move_commit(out: Path, config: Path, why: str) -> None:
+    """A test is taken up at a later commit (2026-12-20: the cap of the test after e10 taken away). Allowed when
+    nothing a run executes differs between the two commits (the files of a run and every skill set) and the test's
+    config differs at most in ``SAME_EXCEPT``; the earlier commit and the reason go to ``commit_moves.jsonl``."""
+    import cb_test_e6 as TEST
+
+    f = out / "commit.json"
+    rec = json.loads(f.read_text())
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if rec["commit"] == head:
+        return
+    rel = str(config.resolve().relative_to(ROOT))
+    skills = [g["skills"] for g in json.loads(config.read_text())["groups"] if g["skills"]]       # the skill sets this test runs
+    diff = subprocess.run(["git", "diff", "--name-only", rec["commit"], head, "--", *TEST.RUN_CODE, *skills], cwd=ROOT, capture_output=True, text=True)
+    changed = [x for x in diff.stdout.split() if x not in TEST.NOT_RUN_CODE]
+    if diff.returncode != 0 or changed:
+        raise SystemExit(f"between {rec['commit'][:12]} and {head[:12]} the code of a run differs ({', '.join(changed) or diff.stderr.strip()}): not taken up here")
+    old = subprocess.run(["git", "show", f"{rec['commit']}:{rel}"], cwd=ROOT, capture_output=True, text=True)
+    if old.returncode != 0 or not config_moves_ok(json.loads(old.stdout), json.loads(config.read_text())):
+        raise SystemExit(f"{rel} differs between {rec['commit'][:12]} and {head[:12]} in more than {', '.join(SAME_EXCEPT)}: not taken up here")
+    with (out / "commit_moves.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "from": rec["commit"], "to": head, "why": why}) + "\n")
+    f.write_text(json.dumps({"commit": head, "directory": str(ROOT)}))
 
 
 # ---------------------------------------------------------------------------------------------- the report
@@ -301,6 +341,7 @@ def main() -> int:
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--resume", default="", help="why the test is taken up again (recorded)")
+    ap.add_argument("--move-commit", default="", help="why the test is taken up at a later commit (recorded; the run code must be the same)")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     check(cfg)
@@ -316,6 +357,8 @@ def main() -> int:
         print(json.dumps({k: v for k, v in rep.items() if k not in ("runs",)}, indent=1)[:20000])
         return 0
 
+    if a.move_commit:
+        move_commit(out, Path(a.config), a.move_commit)
     import cb_e7 as DRIVER
     from adamas_unit.model import load_env
     from orchestra.sandbox import breach
@@ -380,8 +423,8 @@ def main() -> int:
         while not st["stopped"]:
             with lock:
                 now = used(cfg, out)
-                left = int(cfg["max_tokens"]) - now - sum(flying.values())
-                if left < exp:
+                cap = cap_of(cfg)
+                if cap is not None and cap - now - sum(flying.values()) < exp:
                     stop(f"token cap: {now} of {cfg['max_tokens']} used, {sum(flying.values())} expected by the runs in flight; the next run "
                          f"({j['group']} {j['level']}-{j['seed']} {j['tier']}) is expected to use about {exp}")
                     return
@@ -389,7 +432,7 @@ def main() -> int:
                 flying[key] = exp
             n0 = have(out, j)
             before = {d.name for d in (RUN.OUT / rid).glob("r*")}
-            print(f"START {j['group']} {j['level']}-{j['seed']} {j['tier']} #{j['n']} limit {lim} (expected {exp}; used {now} of {cfg['max_tokens']})", flush=True)
+            print(f"START {j['group']} {j['level']}-{j['seed']} {j['tier']} #{j['n']} limit {lim} (expected {exp}; used {now} of {cap if cap is not None else 'no cap'})", flush=True)
             p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
             with lock:
                 flying.pop(key, None)

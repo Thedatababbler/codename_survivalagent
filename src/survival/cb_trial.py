@@ -129,11 +129,18 @@ def _one(pol: POLICY.Policy, fn: str, row: dict[str, Any], scratch: dict[str, An
 
 
 def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, list[dict[str, Any]]]], *,
-        sandboxed: bool = True, work: Path | None = None) -> list[str]:
+        sandboxed: bool = True, work: Path | None = None, branches: bool = False) -> list[str]:
     """The problems of the trial, one line per function that failed (empty: all passed, or nothing to try on).
-    ``sources``: the five functions of the candidate (the parent's, with the rewrites in place)."""
-    if not changed or (not samples and "handoff" not in changed):
+    ``sources``: the five functions of the candidate (the parent's, with the rewrites in place).
+
+    ``branches`` (e11, user decision 2026-12-22): the functions run with their branches marked; a rewritten function
+    with a block that no tried call executed is a problem as well (a side of a conditional expression that is a plain
+    literal need not run, as in a run: ``survival.cb_e10.literal_arm``). A rewritten function with blocks and no
+    recorded call to try it on is a problem too. Off: the trial is as before."""
+    if not changed or (not samples and "handoff" not in changed and not branches):
         return []
+    hits: dict[str, dict[str, int]] = {}
+    tried_of: dict[str, int] = {}
     skills = {doc: SimpleNamespace(triggers=[], functions={n: sources[n] for n in POLICY.ALL if POLICY.HOME[n] == doc and n in sources})
               for doc in {POLICY.HOME[n] for n in POLICY.ALL}}
     problems: list[str] = []
@@ -146,7 +153,7 @@ def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, lis
                 rows = per.get(fn) or []
                 step = max(1, len(rows) // PER_RUN[fn]) if fn in ("compact", "handoff", "observe") else 1
                 pol = POLICY.Policy(skills, instruction="", run_dir=Path(tmp), summarizer=_Summarizer(), spawner=_spawner,
-                                    max_handoffs=8, sandboxed=sandboxed)
+                                    max_handoffs=8, sandboxed=sandboxed, **({"branches": True} if branches and sandboxed else {}))
                 pol._sample = lambda *a, **k: None       # a trial keeps no samples of its own
                 try:
                     for row in rows[::step][:PER_RUN[fn]]:
@@ -158,7 +165,10 @@ def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, lis
                             failed += 1
                             first = first or bad
                 finally:
+                    for m, n in (getattr(pol, "branch_hits", {}) or {}).get(fn, {}).items():
+                        hits.setdefault(fn, {})[m] = hits.get(fn, {}).get(m, 0) + int(n)
                     pol.close()
+            tried_of[fn] = tried
             if failed:
                 problems.append(f"{fn}: failed a trial run on recorded calls of earlier runs ({failed} of {tried} calls; "
                                 f"the first: {first}). In a run each of these calls would have fallen back to the fixed function")
@@ -167,7 +177,32 @@ def run(sources: dict[str, str], changed: list[str], samples: list[dict[str, lis
             if failed:
                 problems.append(f"handoff: failed a trial run on a made-up context ({failed} of {tried} calls; the first: {first}). "
                                 f"In a run each of these calls would have fallen back")
+    if branches:
+        problems += unreached(sources, changed, hits, tried_of, problems)
     return problems
+
+
+def unreached(sources: dict[str, str], changed: list[str], hits: dict[str, dict[str, int]], tried_of: dict[str, int],
+              problems: list[str]) -> list[str]:
+    """e11: per rewritten function that passed the checks, the blocks no tried call executed (plain-literal sides of a
+    conditional expression left out)."""
+    from survival import policy_child as CHILD
+    from survival.cb_e10 import literal_arm
+
+    out = []
+    for fn in changed:
+        if any(p.startswith(fn + ":") for p in problems):
+            continue
+        marks = CHILD.marked(sources[fn])[1]
+        lines = sources[fn].splitlines()
+        never = [m for m in marks if not (hits.get(fn) or {}).get(m) and not literal_arm(sources[fn], m)]
+        if never and not tried_of.get(fn):
+            out.append(f"{fn}: no recorded call of earlier runs to try it on, and it has blocks; they cannot be shown to run")
+        elif never:
+            out.append(f"{fn}: in a trial run on {tried_of[fn]} recorded calls of earlier runs these blocks were executed by no call: "
+                       + "; ".join(f"{m} ({lines[int(m.split(':')[0]) - 1].strip()[:80]})" for m in never)
+                       + ". A proposal is written only when every block of its rewritten functions runs in the trial")
+    return out
 
 
 # ------------------------------------------------------------------ a made-up context (2026-12-10)

@@ -64,8 +64,9 @@ RUN_ROOT = E9.RUN_ROOT
 
 def check_settings(s: dict[str, Any]) -> None:
     items = s["items"]
-    if sorted({x["kind"] for x in items.values()}) != sorted(KINDS):
-        raise ValueError(f"e10 has the four kinds {', '.join(KINDS)}, each with at least one item")
+    kinds = tuple(s.get("kinds") or KINDS)              # e11 (2026-12-22): one line per kind
+    if not set(kinds) <= set(KINDS) or sorted({x["kind"] for x in items.values()}) != sorted(kinds):
+        raise ValueError(f"the items have the kinds {', '.join(kinds)}, each with at least one item")
     if set(s["tiers"]) != {"W", "T"} or not all(v > 0 for v in s["tiers"].values()):
         raise ValueError("e10 has two cost limits, W and T, each a positive multiple of C")
     levels = [x["level"] for x in items.values()]
@@ -251,6 +252,9 @@ class E10(E9.E9):
         return text
 
     # ------------------------------------------------------------------ figures
+    def figures(self, r: dict[str, Any]) -> dict[str, Any]:
+        return figures(r)
+
     def labels(self) -> dict[str, str]:
         return {f"{x['level']}:{seed}": f"{t}-I{i + 1}" for t, x in self.sel.items() for i, seed in enumerate(x["seeds"])}
 
@@ -354,7 +358,7 @@ class E10(E9.E9):
             got = list(pool.map(one, list(todo)))
         stop = ""
         for t, (results, why, n_lost) in zip(todo, got):
-            figs = [figures(r) for r in results]
+            figs = [self.figures(r) for r in results]
             c = self.state["combos"][cid]["runs"]
             for f in figs:
                 c.setdefault(f"{self.spec[t]['level']}:{f['seed']}", []).append(f)

@@ -202,6 +202,12 @@ def loop_part(work: Path, checks: dict[str, bool], notes: dict[str, Any]) -> Non
     checks["the interface and the judging hold no advice"] = not DOC.advice_problems(e_pass.interface) and not DOC.advice_problems(e_pass.system)
     checks["the evolver's tokens count under the line's cap"] = e_pass.used_tokens() - sum(
         r["prompt_tokens"] for c in e_pass.state["combos"].values() for rs in c["runs"].values() for r in rs if not r.get("adopted")) == 9000 + 1500
+    gone = E11.restart(e_pass.state, e_pass.used_tokens())
+    checks["the restart of 2026-12-23: every generation out, C and pi_0's baseline kept, nothing used before counted, the evolver's history empty"] = (
+        sorted(e_pass.state["combos"]) == ["c0", "p0"] and e_pass.state["frontier"] == ["p0"] and e_pass.state["generation"] == 0 and e_pass.state["history"] == []
+        and "g01" in gone["combos"] and e_pass.state["C"] and e_pass.state["baseline"] and (setattr(e_pass, "dummy", 0) or True))
+    e_pass.state["reset_tokens"] = e_pass.used_tokens()
+    checks["... and after it the line's use starts at 0"] = e_pass.used_tokens() == 0
 
 
 def trial_part(work: Path, checks: dict[str, bool], notes: dict[str, Any]) -> None:
@@ -302,9 +308,9 @@ def width_part(work: Path, checks: dict[str, bool]) -> None:
     cfg = json.loads((ROOT / "configs" / "cb_evolution_e11.json").read_text())
     seeds = {k: sorted({s for x in v["items"].values() for s in x["seeds"]}) for k, v in cfg["lines"].items()}
     levels = sorted({x["level"] for v in cfg["lines"].values() for x in v["items"].values()})
-    checks["the config: four lines A-D, seeds 1001-1004 only (A: two of each of its two levels), no K8-C60, 150M per line, the models all claude-sonnet-5-5"] = (
+    checks["the config: four lines A-D, seeds 1001-1004 only (A: two of each of its two levels), no K8-C60, 200M per line (from the restart of 2026-12-23), the models all claude-sonnet-5-5"] = (
         seeds == {"A": [1001, 1002], "B": [1001, 1002, 1003, 1004], "C": [1001, 1002, 1003, 1004], "D": [1001, 1002, 1003, 1004]}
-        and "K8-C60" not in levels and cfg["settings"]["max_tokens"] == 150_000_000
+        and "K8-C60" not in levels and cfg["settings"]["max_tokens"] == 200_000_000
         and {*cfg["models"].values(), cfg["evolver"]["model"]} == {"claude-sonnet-5-5"})
 
 

@@ -1,5 +1,5 @@
 {
- "_comment": "Evolution e11 (user decision 2026-12-22; docs/survival_local_handoff.md section 35; docs/CONTEXTBENCH.md section 41): four lines, one per kind of task, each evolved on its own from pi_0 (scripts/cb_e11.py --line A|B|C|D; src/survival/cb_e11.py). Executor, summaries, sub-agent and evolver claude-sonnet-5-5 (price as luna's, user decision 2026-12-18). Seeds 1001-1004; where e10s ran pi_0 on the same instance (adopt_from), its runs that measured C and its baseline are taken over. Two limits W = 3 x C, T = 0.5 x C; C and the limits by the program's count (no reasoning tokens). Gates on the line's own kind: score more than 0.03 above the parent, neither limit more than 0.05 below; cost by the service's counts over the program's at most 0.10 above pi_0's on the line; no run breaking its task's instructions; the spending check on W (5%). Stops: 5 generations in a row without a change of the frontier, 4 in a row dropped before any run, 2 in a row dropped after their runs, or the line's cap of 150M tokens (runs' prompt tokens and the evolver's tokens). `expect` (prompt tokens per run) from e10s's runs of pi_0; only used to plan batches. `width`: runs at a time across the four lines, changed once an hour. Not to be used: K8-C60, seeds from 2001 up (tests 4001 up, 4101 up), 3001-3002, 6001-6002.",
+ "_comment": "Evolution e11 (user decision 2026-12-22; docs/survival_local_handoff.md section 35; docs/CONTEXTBENCH.md section 41): four lines, one per kind of task, each evolved on its own from pi_0 (scripts/cb_e11.py --line A|B|C|D; src/survival/cb_e11.py). Executor, summaries, sub-agent and evolver claude-sonnet-5-5 (price as luna's, user decision 2026-12-18). Seeds 1001-1004; where e10s ran pi_0 on the same instance (adopt_from), its runs that measured C and its baseline are taken over. Two limits W = 3 x C, T = 0.5 x C; C and the limits by the program's count (no reasoning tokens). Gates on the line's own kind: score more than 0.03 above the parent, neither limit more than 0.05 below; cost by the service's counts over the program's at most 0.10 above pi_0's on the line; no run breaking its task's instructions; the spending check on W (5%). Stops: 5 generations in a row without a change of the frontier, 4 in a row dropped before any run, 2 in a row dropped after their runs, or the line's cap of 150M tokens (runs' prompt tokens and the evolver's tokens). `expect` (prompt tokens per run) from e10s's runs of pi_0; only used to plan batches. `width`: runs at a time across the four lines, changed once an hour. Not to be used: K8-C60, seeds from 2001 up (tests 4001 up, 4101 up), 3001-3002, 6001-6002. Restart 2026-12-23 (user decision): the first start's gates used a server/program ratio 10,000 times too large; all its generations are void and archived to outputs/aborted/e11-first-start/ (not shown to the evolver), C and pi_0's baseline kept, nothing used before is counted, and the cap is 200M per line (800M in all).",
  "adopt_from": "outputs/cb_evo/e10s/state.json",
  "lines": {
   "A": {
@@ -116,7 +116,7 @@
   "fallback_share": 0.2,
   "handoff_min": 4,
   "side_by_side": 4,
-  "max_tokens": 150000000,
+  "max_tokens": 200000000,
   "ratio_slack": 0.1,
   "norun_patience": 4,
   "void_patience": 2
@@ -167,7 +167,9 @@
   "outputs/aborted/e10s-gpt-evolver/combos",
   "outputs/cb_evo/e10/generations/*/evolver_reply_*.txt",
   "outputs/cb_evo/e10s/generations/*/evolver_reply_*.txt",
-  "outputs/aborted/e10s-gpt-evolver/generations/*/evolver_reply_*.txt"
+  "outputs/aborted/e10s-gpt-evolver/generations/*/evolver_reply_*.txt",
+  "outputs/aborted/e11-first-start/*/combos",
+  "outputs/aborted/e11-first-start/*/generations/*/evolver_reply_*.txt"
  ],
  "pi0_files": [
   "configs/cb_skills_pi0",

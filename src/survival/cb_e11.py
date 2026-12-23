@@ -121,8 +121,10 @@ class E11(E10.E10):
         return f
 
     def used_tokens(self) -> int:
+        """Runs' prompt tokens and the evolver's tokens, less what was used before the restart of 2026-12-23
+        (``reset_tokens``: the user's decision, the earlier use is not counted)."""
         ev = self.state.get("evolver") or {}
-        return super().used_tokens() + int(ev.get("input_tokens", 0)) + int(ev.get("output_tokens", 0))
+        return super().used_tokens() + int(ev.get("input_tokens", 0)) + int(ev.get("output_tokens", 0)) - int(self.state.get("reset_tokens", 0))
 
     def sel_runs(self, cid: str, reps: int | None = None) -> list[dict[str, Any]]:
         out = []
@@ -247,3 +249,17 @@ class E11(E10.E10):
                 (self.out / "generations" / rec["generation"] / "generation.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
         self.save()
         return rec
+
+
+def restart(state: dict[str, Any], used_before: int) -> dict[str, Any]:
+    """The restart of 2026-12-23 (user decision; the gates of the first start were judged with a server/program ratio
+    10,000 times too large): every generation is taken out (``survival.cb_e10.archive_generations``), C and pi_0's
+    baseline are kept, and nothing used so far is counted under the line's cap (``reset_tokens``). ``used_before``:
+    the line's ``used_tokens()`` before. Returns what was taken out."""
+    gone = E10.archive_generations(state)
+    state["archived_tokens"] = 0
+    state["restarts"] = [*state.get("restarts", []), {"used_before": int(used_before), "archived_run_tokens": int(gone["tokens"]),
+                                                       "why": "gates judged with the server/program ratio 10,000 times too large; all generations void (user decision 2026-12-23)"}]
+    state["norun_in_a_row"] = state["void_in_a_row"] = 0
+    state.pop("warnings", None)
+    return gone

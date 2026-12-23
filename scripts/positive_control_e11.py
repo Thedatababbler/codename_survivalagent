@@ -128,7 +128,7 @@ def loop_part(work: Path, checks: dict[str, bool], notes: dict[str, Any]) -> Non
         evo.state["C"]["A1"]["1001"] == 100_000.0 and not any(x[1] == "K6-C36__C" and 1001 in x[2] for x in cal)
         and not any(x[1].startswith("K6-C36__W") and 1001 in x[2] for x in sel) and all(r.get("adopted") for r in took)
         and evo.used_tokens() == sum(r["prompt_tokens"] for c in evo.state["combos"].values() for rs in c["runs"].values() for r in rs if not r.get("adopted"))
-        and took[0]["server_cost"] == round(PC6.PRICES.cost("m-exec", 1000, 100), 1) and evo.state["adopted_from"]["runs"] == 6)
+        and took[0]["server_cost"] == round(float(COST.shown(PC6.PRICES.cost("m-exec", 1000, 100))), 1) and evo.state["adopted_from"]["runs"] == 6)
     checks["the others are run: every other instance twice under the calibration limit, then twice under each limit"] = (
         sorted({(x[1], s) for x in cal for s in x[2]}) == [("K6-C36__C", 1002), ("K8-C48__C", 1001), ("K8-C48__C", 1002)] and base["stopped"] == "")
     checks["the line's score is the mean over its instances under both limits; the baseline records the two limits and pi_0's server/program cost"] = (
@@ -216,6 +216,10 @@ def trial_part(work: Path, checks: dict[str, bool], notes: dict[str, Any]) -> No
     r = RUN.run("needle_retention", "K4-C24", G.SEED, arm="evolved", round_id="rec", cfg=RUN.RunConfig(tokens=30_000_000, handoff=True, allow_handoff=False,
                 numeric_cost=True, branches=True, cost_limit=1e9), agent_model=G.Scripted, complete=complete, skills=skills, skills_id="pi0",
                 out_root=work, models={"executor": "scripted-exec", "summary": "scripted-sum"}, prices=prices)
+    sc = E11.server_cost(work / "rec" / r["run"], prices)
+    notes["server cost of a real run"] = {"service": sc, "program": r["cost"]["total"]}
+    checks["the cost by the service's counts is in the program's unit: on a scripted run (its service counts characters, the program o200k tokens) the two are of one order -- between 0.2 and 20 times -- where the error of 2026-12-22 made it 10,000 times"] = (
+        sc is not None and 0.2 < sc / r["cost"]["total"] < 20)
     samples = TRIAL.load([work / "rec" / r["run"]])
     cur = POLICY.functions_of(skills)
     reach = 'def decide(state):\n    if state["context"] >= 0.75 and "compact" not in state["step_actions"]:\n        return "compact"\n    return "none"\n'
@@ -263,6 +267,29 @@ def width_part(work: Path, checks: dict[str, bool]) -> None:
         f = [hour([row()] * 70) for _ in range(6)][-1]
         checks["the shared width: starts at 8; an hour with no failed try -> 9; 61 -> 7; 30 -> stays; a call given up -> 5; up to at most 12, down to at least 4"] = (
             (first, a, b, c, d, e, f) == (8, 9, 7, 7, 5, 12, 4))
+        import threading
+        bad: list = []
+        stop = [False]
+        def reader():
+            while not stop[0]:
+                try:
+                    DRV.width_now()
+                except Exception as e:  # noqa: BLE001
+                    bad.append(type(e).__name__)
+        th = [threading.Thread(target=reader) for _ in range(4)]
+        for x in th:
+            x.start()
+        for _ in range(200):
+            s = json.loads((DRV.SLOTS / "width.json").read_text())
+            s["checked"] = 0
+            (DRV.SLOTS / "w.tmp").write_text(json.dumps(s))
+            import os
+            os.replace(DRV.SLOTS / "w.tmp", DRV.SLOTS / "width.json")
+            DRV.adapt(w)
+        stop[0] = True
+        for x in th:
+            x.join()
+        checks["the shared width is read while it is written (200 changes, four readers): no reader ever sees a half-written file"] = not bad
         with DRV.slot(w) as i:
             with DRV.slot(w) as j:
                 two = (i, j)

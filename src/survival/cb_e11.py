@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from survival import cb_e10 as E10
+from survival import cost as COST
 
 SETTINGS: dict[str, Any] = {**E10.SETTINGS, "ratio_slack": 0.10, "norun_patience": 4, "void_patience": 2, "invalid_patience": 10 ** 6,
                             "max_tokens": 150_000_000}
@@ -50,7 +51,7 @@ def server_cost(run_dir: Path, prices: Any) -> float | None:
         acc = str(e.get("account") or "executor")
         m = (by_role.get(acc) or {}).get("model") or models.get(acc) or models.get("executor")
         tot += prices.cost(m, int(e.get("prompt_tokens") or 0), int(e.get("completion_tokens") or 0))
-    return round(tot, 1)
+    return round(float(COST.shown(tot)), 1)                # the unit of the program's costs (2026-12-23: was the price list's inner unit, 10,000 times larger)
 
 
 def system_prompt(interface: str, s: dict[str, Any], kind: str, names: str) -> str:

@@ -69,11 +69,15 @@ def adapt(width: dict) -> None:
             st["log"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "failed_tries": len(rows), "of_them_429": kinds.count("429"),
                               "of_them_503": kinds.count("503"), "of_them_other": kinds.count("other"), "given_up": len(gave), "from": w, "to": to})
             st["width"], st["checked"] = to, now
-        f.write_text(json.dumps(st, indent=1))
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1))
+        os.replace(tmp, f)                                  # whole or not at all: a reader never sees a half-written file (2026-12-23)
 
 
 def width_now() -> int:
-    return int(json.loads((SLOTS / "width.json").read_text())["width"])
+    with (SLOTS / "adapt.lock").open("w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_SH)
+        return int(json.loads((SLOTS / "width.json").read_text())["width"])
 
 
 @contextlib.contextmanager

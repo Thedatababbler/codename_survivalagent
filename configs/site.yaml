@@ -50,6 +50,7 @@ sandbox:
     - /root/data/.dataproc
     - /root/codex-benchmarks/nl2repo/upstream
     - "{sealed_archive_dir}"
+    - "{repo}/sealed/agentworld"           # AgentWorld clone with tasks and checkers (user decision 2026-12-24)
 
 datasets:                                  # the repository experiments (v0.2 / v0.3); absent on a machine without them
   cpe: /root/codex-benchmarks/projectgen/datasets/CodeProjectEval/python-subset

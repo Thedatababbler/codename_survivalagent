@@ -5,3 +5,6 @@ __pycache__/
 
 # sealed ContextBench instances and answers (user decision 2026-11-22): never committed, never agent-readable
 sealed/
+
+# AgentWorld runtime: Node, the stripped game server and its node_modules (no tasks, no checkers); 2026-12-24
+runtime/

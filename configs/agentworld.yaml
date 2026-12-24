@@ -1,0 +1,33 @@
+# AgentWorld (arXiv 2609.31590, github.com/openagents-org/agentworld @ 23a07d5) -- readiness only, 2026-12-24.
+# Nothing here starts a model. See docs/AGENTWORLD.md.
+
+# The full clone (tasks, checkers, runner, the paper with its checker listings): root-only (0700), never agent-readable,
+# never in /tmp (user decision 2026-12-24). Also listed in configs/site.yaml sandbox.explicit_deny.
+sealed_dir: sealed/agentworld
+
+# Every future evolver configuration on AgentWorld carries these in "evolver_may_not_read" (user decision 2026-12-24).
+evolver_may_not_read:
+  - sealed/agentworld
+
+# What the game server needs and nothing else: Node 20, the server/common/tools packages and their node_modules.
+# No task YAML, no checker, no runner. Built by scripts/aw_install.sh (as run 2026-12-24); readable by the agent user, writable by root only.
+runtime_dir: runtime/agentworld
+node: runtime/agentworld/node/bin/node
+app: runtime/agentworld/app
+
+# One game server per run, inside that run's sandbox, as the agent user; stopped when the run ends.
+# Ports come in pairs (game, HTTP API) from this range. The range lies outside every port a confined process may
+# connect to (the proxy's and 32768-60999), so no other run's agent can reach a game server; the server itself
+# gets no connect port at all.
+ports: {first: 21000, last: 21999}
+runs_dir: outputs/aw_runs
+start_timeout_seconds: 180
+
+# Protocol changes against upstream 23a07d5 (record every one; results are not comparable to the paper's):
+protocol_changes:
+  - id: 1
+    date: 2026-12-24
+    what: "both listeners bind 127.0.0.1 instead of all interfaces (packages/server/src/network/api.ts:59, sockets/uws.ts:31)"
+  - id: 2
+    date: 2026-12-24
+    what: "the server is started as one JavaScript file compiled by esbuild from the same sources (scripts/aw_build_server.py) instead of through tsx, which needs a passwd entry the agent user does not have; npm packages stay external"

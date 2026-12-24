@@ -94,3 +94,10 @@ started and no workspace code may be run in this project. Section format of rule
 - 数据集：BrowseComp-Plus 只通过适配层接入（`scripts/bcp_prepare.py`），不重写、不仿造。题目、答案、划分、题目串都在密封目录（`configs/site.yaml` 的 `paths.bcp_sealed`，0700），划分不写进任何文档。检验集在进化期间不运行、不读取；读取检验集必须显式传 `allow_test`，每次读取都记入密封目录的访问记录。`tests/fixtures/bcp_mini` 是自造的测试夹具，不是真实数据。
 - 正对照：改动本地栈的任何部分后先跑 `uv run python scripts/positive_control_local.py`（不花额度）；改了成本、子智能体、统一接口或进化者输入，再跑 `uv run python scripts/positive_control_cost.py`；改了沙盒代码或隔离方式，先跑 `uv run python scripts/positive_control_isolation.py`；改了 `src/survival/policy_ast.py`、`policy_child.py`、`cb_policy.py` 或沙盒代码，还要跑 ContextBench 的两个正对照（含黄金回放）。
 - 运行：`scripts/lh_run.py`（会话）、`scripts/lh_judge.py`（密封侧评分，单独一个阶段）。用真实模型时都花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。
+
+## AgentWorld（2026-12-24 起，只做了就绪检查、安装与实测，没有调用模型）
+
+- 说明与用户决定：`docs/AGENTWORLD.md`、`docs/survival_local_handoff.md` §38；设置 `configs/agentworld.yaml`（含协议改动清单）。
+- 完整克隆（含题目、检查程序）和论文在 `sealed/agentworld/`（0700，不进 git），已列入 `configs/site.yaml` 的 `explicit_deny`；今后 AgentWorld 的进化者配置都要把它列入 `evolver_may_not_read`。含检查程序的内容不放 /tmp。
+- 服务端运行时 `runtime/agentworld/`（不进 git，不含题目与检查程序），安装记录 `scripts/aw_install.sh`。每次运行在本次沙盒里起一个游戏服务：`src/survival/aw_server.py`（智能体用户、端口 21000–21999、只绑定回环、不能连任何端口）。隔离探测 `scripts/aw_probe_isolation.py`，观察实测 `scripts/aw_measure_obs.py`。
+- 上游代码只能在沙盒内运行；不改上游文件，接管通过适配器子类做（方案见 `docs/AGENTWORLD.md` §4，尚未实现）。

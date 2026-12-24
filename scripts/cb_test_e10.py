@@ -34,6 +34,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 T95 = [0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
        2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
 CAL = "C"
+_HOME: dict[str, str] = {}      # group -> the earlier test whose runs it reuses (e11's test, 2026-12-24); empty = every group runs here
+
+
+def set_reuse(cfg: dict) -> None:
+    """``reuse: {"out": <earlier test's out>, "groups": [...]}``: these groups' runs (and pi0's runs that measured C)
+    are the earlier test's; they are read from there and never run here (e11's test reuses the Sonnet test)."""
+    _HOME.clear()
+    r = cfg.get("reuse") or {}
+    for g in r.get("groups") or []:
+        _HOME[g] = Path(r["out"]).name
 
 
 # ---------------------------------------------------------------------------------------------- the plan
@@ -46,6 +56,11 @@ def check(cfg: dict) -> None:
     names = [g["name"] for g in cfg["groups"]]
     if len(set(names)) != len(names) or "pi0" not in names or any(c not in names for c in cfg["candidates"]):
         raise SystemExit("the groups' names differ, pi0 is one of them, and so are the candidates")
+    kinds = {x["kind"] for x in cfg["levels"].values()}
+    if any(not set(g.get("kinds") or kinds) <= kinds for g in cfg["groups"]):
+        raise SystemExit("a group's kinds are kinds of the test's levels")
+    if any(g not in names for g in (cfg.get("reuse") or {}).get("groups") or []) or any(c in ((cfg.get("reuse") or {}).get("groups") or []) for c in cfg["candidates"]):
+        raise SystemExit("a reused group is one of the groups and not a candidate")
     for lv, x in cfg["levels"].items():
         if any(not 4101 <= int(s) < 5000 for s in x["seeds"]) or any(s not in x["seeds"] for s in x["repeat"]):
             raise SystemExit(f"{lv}: the test's seeds are from 4101; a repeated seed is one of the level's")
@@ -53,7 +68,7 @@ def check(cfg: dict) -> None:
 
 def round_id(out: Path, group: str, level: str, tier: str, seed: int) -> str:
     """One round per instance, limit and group (runs side by side never share a round, as in e10)."""
-    return f"{out.name}-{group}-{level}__{tier}-s{seed}"
+    return f"{_HOME.get(group, out.name)}-{group}-{level}__{tier}-s{seed}"
 
 
 def plan(cfg: dict) -> tuple[list[dict], list[dict]]:
@@ -65,6 +80,7 @@ def plan(cfg: dict) -> tuple[list[dict], list[dict]]:
             for n in range(1, int(cfg["calibration_reps"]) + 1):
                 cal.append({"group": "pi0", "level": lv, "seed": int(s), "tier": CAL, "n": n})
     groups = [g["name"] for g in cfg["groups"]]
+    only = {g["name"]: set(g["kinds"]) for g in cfg["groups"] if g.get("kinds")}     # a group run on some kinds only (e11's test)
     turn = 0
     for n in range(1, int(cfg["reps_of_repeated"]) + 1):
         for lv, x in cfg["levels"].items():
@@ -72,6 +88,8 @@ def plan(cfg: dict) -> tuple[list[dict], list[dict]]:
                 for t in cfg["tiers"]:
                     # the groups take turns: the group that goes first moves on by one with every instance and limit
                     for g in groups[turn % len(groups):] + groups[:turn % len(groups)]:
+                        if g in only and x["kind"] not in only[g]:
+                            continue
                         main.append({"group": g, "level": lv, "seed": int(s), "tier": t, "n": n})
                     turn += 1
     return cal, main
@@ -345,12 +363,15 @@ def main() -> int:
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     check(cfg)
+    set_reuse(cfg)
     out = Path(a.out).resolve()
     cal, main_jobs = plan(cfg)
     if a.plan:
         exp = lambda j: int(cfg["levels"][j["level"]]["expect"][j["tier"]])  # noqa: E731
+        todo = [j for j in cal + main_jobs if j["group"] not in _HOME]
         print(json.dumps({"calibration_runs": len(cal), "group_runs": len(main_jobs), "expected_prompt_tokens": sum(map(exp, cal + main_jobs)),
-                          "of_them_calibration": sum(map(exp, cal)), "cap": cfg["max_tokens"]}))
+                          "of_them_calibration": sum(map(exp, cal)), "cap": cfg["max_tokens"],
+                          "runs_made_here": len(todo), "expected_here": sum(map(exp, todo))}))
         return 0
     if a.report:
         rep = report(cfg, out)
@@ -408,6 +429,9 @@ def main() -> int:
 
     def one(j: dict) -> None:
         if st["stopped"] or have(out, j) >= j["n"]:
+            return
+        if j["group"] in _HOME:
+            stop(f"{j['group']} {j['level']}-{j['seed']} {j['tier']} #{j['n']}: reused from {_HOME[j['group']]}, which does not hold this run; not run here")
             return
         g = groups[j["group"]]
         x = cfg["levels"][j["level"]]

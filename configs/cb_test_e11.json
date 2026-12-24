@@ -1,0 +1,134 @@
+{
+ "_comment": "The test of e11 (user 2026-12-24: e11 检验：每个版本只测自己的任务; docs/survival_local_handoff.md section 37; docs/CONTEXTBENCH.md section 41.6). No cross-test: each final version of e11 runs on its own task's test instances only (e11B g01 on t100, e11C g02 on LI2400, e11D g02 on KI2000; e11A's final version is pi0 and is not run). Instances, seeds, repeats, limits, run_tokens and expect are those of the Sonnet test (configs/cb_test_e10s.json) for these levels; C is the Sonnet test's (its pi0 calibration runs are reused) and pi0, none and g04s are the Sonnet test's runs (`reuse`), never run here. Cost by the program's counter, the service's cost beside it. Cap 100,000,000 prompt tokens (the user's). The skill sets are copies of outputs/cb_evo/e11<L>/combos/<g>, byte for byte; not to be edited.",
+ "test": true,
+ "models": {
+  "executor": "claude-sonnet-5-5",
+  "summary": "claude-sonnet-5-5"
+ },
+ "groups": [
+  {
+   "name": "pi0",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_pi0"
+  },
+  {
+   "name": "none",
+   "arm": "none",
+   "skills": ""
+  },
+  {
+   "name": "g04s",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e10s_g04"
+  },
+  {
+   "name": "e11Bg01",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e11B_g01",
+   "kinds": [
+    "B"
+   ]
+  },
+  {
+   "name": "e11Cg02",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e11C_g02",
+   "kinds": [
+    "C"
+   ]
+  },
+  {
+   "name": "e11Dg02",
+   "arm": "evolved",
+   "skills": "configs/cb_skills_e11D_g02",
+   "kinds": [
+    "D"
+   ]
+  }
+ ],
+ "candidates": [
+  "e11Bg01",
+  "e11Cg02",
+  "e11Dg02"
+ ],
+ "reuse": {
+  "out": "outputs/cb_test/e10stest",
+  "groups": [
+   "pi0",
+   "none",
+   "g04s"
+  ]
+ },
+ "levels": {
+  "t100": {
+   "family": "sudoku_sketchpad",
+   "kind": "B",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 15400000,
+   "expect": {
+    "C": 2610627,
+    "W": 2539012,
+    "T": 1336257
+   }
+  },
+  "LI2400": {
+   "family": "log_interleaved",
+   "kind": "C",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 20000000,
+   "expect": {
+    "C": 4713495,
+    "W": 3752882,
+    "T": 2176971
+   }
+  },
+  "KI2000": {
+   "family": "kv_interleaved",
+   "kind": "D",
+   "seeds": [
+    4101,
+    4102,
+    4103,
+    4104
+   ],
+   "repeat": [
+    4101
+   ],
+   "run_tokens": 15400000,
+   "expect": {
+    "C": 3939155,
+    "W": 3263683,
+    "T": 1823536
+   }
+  }
+ },
+ "unseen_level": "K8-C60",
+ "tiers": {
+  "W": 3.0,
+  "T": 0.5
+ },
+ "calibration_reps": 2,
+ "reps_of_repeated": 3,
+ "unlimited_cost": 1000000000.0,
+ "max_handoffs": 1000,
+ "parallel": 6,
+ "quota_probe_seconds": 1800,
+ "fail_in_a_row": 3,
+ "max_tokens": 100000000
+}

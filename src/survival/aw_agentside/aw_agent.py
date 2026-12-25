@@ -1,0 +1,90 @@
+"""AgentWorld, the agent side of the harness (user decision 2026-12-25; docs/AGENTWORLD.md section 5).
+
+This file is copied, with the upstream runner, into ``runtime/agentworld/runner`` and runs inside the run's sandbox as
+the agent user. It is the upstream "custom agent" adapter (``provider: custom`` / ``llm.agent_class``): the upstream
+OpenAI-compatible agent with two methods replaced, nothing else of the upstream code changed.
+
+1. ``_make_api_call``: the request goes to this run's relay on the driver side, once. The relay counts, applies the
+   group's context management, checks the window and the cost limit, and forwards to the model service with the
+   service rule's retries. The service's key never enters the sandbox. The relay answers with the model's response, or
+   says that this agent stops (the next call would not fit the window) or that this turn is skipped (the cost limit).
+2. ``KaetramGameTools._make_request`` for the chat endpoint only: a message an agent sends is first given to the
+   relay's router (which records it and decides whether it is delivered); the chat history an agent reads is filtered
+   by the router to what this agent may see. With the broadcast route (pi_0's and "no management"'s) the router keeps
+   everything: the same as upstream. Every other endpoint goes to the game server unchanged.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from config import AGENTWORLD_API_ENDPOINTS
+from game_tools import KaetramGameTools
+from openai_agent import OpenAIAgent
+
+RELAY = os.environ.get("AW_RELAY", "")
+_TOKEN = os.environ.get("AW_RELAY_TOKEN", "")
+_session = requests.Session()
+_session.trust_env = False            # never through a proxy variable: the relay is on this machine
+
+
+class AgentStop(Exception):
+    """The relay will not make this agent's call: it does not fit the window. The upstream turn handler catches it and
+    marks the agent failed with this message; the other agents go on."""
+
+
+class TurnSkipped(BaseException):
+    """The run's cost limit does not hold this call: the turn is skipped (a BaseException, so that the upstream turn
+    handler, which catches Exception, does not mark the agent failed). ``aw_runner`` handles it."""
+
+
+def relay(path: str, body: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+    if not RELAY or not _TOKEN:
+        raise RuntimeError("AW_RELAY / AW_RELAY_TOKEN are not set: this adapter runs only under the survival driver")
+    r = _session.post(RELAY + path, json=body, headers={"Authorization": "Bearer " + _TOKEN}, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+class RoutedGameTools(KaetramGameTools):
+    agent_name: str = ""
+
+    def _make_request(self, method: str, endpoint: str, data: Optional[Dict] = None, params: Optional[Dict] = None) -> Dict[str, Any]:
+        if endpoint != AGENTWORLD_API_ENDPOINTS["chat"]:
+            return super()._make_request(method, endpoint, data, params)
+        if method == "POST":
+            d = relay("/chat/post", {"agent": self.agent_name, "message": str((data or {}).get("message", "")),
+                                     "global": bool((data or {}).get("global", False))}, 60)
+            if not d.get("deliver", True):
+                # not delivered to anyone: the sender is told what the server would have told it
+                return {"status": "success", "message": "Message sent successfully"}
+            return super()._make_request(method, endpoint, data, params)
+        res = super()._make_request(method, endpoint, data, params)
+        if isinstance(res, dict) and res.get("status") == "success":
+            d = relay("/chat/view", {"agent": self.agent_name, "messages": res.get("messages", [])}, 60)
+            res = {**res, "messages": d["messages"]}
+        return res
+
+
+class SurvivalAgent(OpenAIAgent):
+    def __init__(self, *, api_key, model, username, password, base_url, dump_prompts, llm_params):
+        super().__init__(api_key=api_key, model=model, username=username, password=password, base_url=base_url,
+                         dump_prompts=dump_prompts, llm_params=llm_params)
+        tools = RoutedGameTools(base_url=base_url, debug_prints=False)
+        tools.agent_name = str(username)
+        self.game_tools = tools
+        self.relay_agent = str(username)
+
+    def _make_api_call(self, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+        d = relay("/v1/call", {"agent": self.relay_agent, "messages": messages, "tools": self.tools}, 7200)
+        kind = d.get("aw")
+        if kind == "over_window":
+            raise AgentStop("over_window: the next call does not fit the context window")
+        if kind == "skip":
+            raise TurnSkipped("cost limit: the run's cost limit does not hold this call")
+        if kind == "error":
+            return {"error": str(d.get("detail", "the model call failed"))}
+        return d["response"]

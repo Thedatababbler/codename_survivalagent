@@ -95,9 +95,12 @@ started and no workspace code may be run in this project. Section format of rule
 - 正对照：改动本地栈的任何部分后先跑 `uv run python scripts/positive_control_local.py`（不花额度）；改了成本、子智能体、统一接口或进化者输入，再跑 `uv run python scripts/positive_control_cost.py`；改了沙盒代码或隔离方式，先跑 `uv run python scripts/positive_control_isolation.py`；改了 `src/survival/policy_ast.py`、`policy_child.py`、`cb_policy.py` 或沙盒代码，还要跑 ContextBench 的两个正对照（含黄金回放）。
 - 运行：`scripts/lh_run.py`（会话）、`scripts/lh_judge.py`（密封侧评分，单独一个阶段）。用真实模型时都花额度，先报预计用量。沙盒规定、提交与推送先询问，全部适用。
 
-## AgentWorld（2026-12-24 起，只做了就绪检查、安装与实测，没有调用模型）
+## AgentWorld（2026-12-24 起；2026-12-25 实现接管层，冒烟与定基线见 `docs/AGENTWORLD.md` §6）
 
 - 说明与用户决定：`docs/AGENTWORLD.md`、`docs/survival_local_handoff.md` §38；设置 `configs/agentworld.yaml`（含协议改动清单）。
 - 完整克隆（含题目、检查程序）和论文在 `sealed/agentworld/`（0700，不进 git），已列入 `configs/site.yaml` 的 `explicit_deny`；今后 AgentWorld 的进化者配置都要把它列入 `evolver_may_not_read`。含检查程序的内容不放 /tmp。
 - 服务端运行时 `runtime/agentworld/`（不进 git，不含题目与检查程序），安装记录 `scripts/aw_install.sh`。每次运行在本次沙盒里起一个游戏服务：`src/survival/aw_server.py`（智能体用户、端口 21000–21999、只绑定回环、不能连任何端口）。隔离探测 `scripts/aw_probe_isolation.py`，观察实测 `scripts/aw_measure_obs.py`。
-- 上游代码只能在沙盒内运行；不改上游文件，接管通过适配器子类做（方案见 `docs/AGENTWORLD.md` §4，尚未实现）。
+- 上游代码只能在沙盒内运行；不改上游文件，接管通过上游的 custom agent 接口与驱动子类做（`src/survival/aw_agentside/`，由 `scripts/aw_prepare_runner.py` 装进 `runtime/agentworld/runner`，副本里没有检查程序和万能密码）。中继 `src/survival/aw_relay.py`（上下文、成本上限、窗口、转发、聊天路由、提前结束），密封评分 `src/survival/aw_score.py`，一次运行 `src/survival/aw_run.py`。
+- 分题（2026-12-25，种子 1225/1226，`scripts/aw_split.py`，不可重分）：`sealed/agentworld_split/`（0700，已列入 `explicit_deny` 与 `evolver_may_not_read`）。检验集 30 道及其全部变体只在 `test/` 里，驱动必须显式传 `allow_test` 才读；进化、调试、定基线都不得读取或运行检验题。
+- 依赖锁定 `configs/agentworld_lock.json`，每批运行前核对。改了 AgentWorld 的任何部分先跑 `scripts/positive_control_aw.py`（不花额度）；改了禁读名单或沙盒相关的部分再跑 `scripts/positive_control_isolation.py`。
+- 冒烟与定基线 `scripts/aw_baseline.py`（花额度，用户 2026-12-25 批准 1 亿 token），报告 `scripts/aw_report.py`；报告后停下，不开始进化。

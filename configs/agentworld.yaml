@@ -1,5 +1,5 @@
-# AgentWorld (arXiv 2609.31590, github.com/openagents-org/agentworld @ 23a07d5) -- readiness only, 2026-12-24.
-# Nothing here starts a model. See docs/AGENTWORLD.md.
+# AgentWorld (arXiv 2609.31590, github.com/openagents-org/agentworld @ 23a07d5). Readiness 2026-12-24; harness 2026-12-25.
+# See docs/AGENTWORLD.md (sections 5-6).
 
 # The full clone (tasks, checkers, runner, the paper with its checker listings): root-only (0700), never agent-readable,
 # never in /tmp (user decision 2026-12-24). Also listed in configs/site.yaml sandbox.explicit_deny.
@@ -8,6 +8,7 @@ sealed_dir: sealed/agentworld
 # Every future evolver configuration on AgentWorld carries these in "evolver_may_not_read" (user decision 2026-12-24).
 evolver_may_not_read:
   - sealed/agentworld
+  - sealed/agentworld_split
 
 # What the game server needs and nothing else: Node 20, the server/common/tools packages and their node_modules.
 # No task YAML, no checker, no runner. Built by scripts/aw_install.sh (as run 2026-12-24); readable by the agent user, writable by root only.
@@ -31,3 +32,22 @@ protocol_changes:
   - id: 2
     date: 2026-12-24
     what: "the server is started as one JavaScript file compiled by esbuild from the same sources (scripts/aw_build_server.py) instead of through tsx, which needs a passwd entry the agent user does not have; npm packages stay external"
+  - id: 3
+    date: 2026-12-25
+    what: "every executor call carries max_tokens 2048 (the window's reply reserve); upstream's OpenAI-compatible agent sets none. tool_choice required and parallel_tool_calls false are upstream's own"
+  - id: 4
+    date: 2026-12-25
+    what: "the early-stop check runs on the sealed side (same rounds as upstream: from round 5 every 3 rounds, and once after the loop); the agent side gets only stop / go on"
+  - id: 5
+    date: 2026-12-25
+    what: "a call that does not fit the window (32,768 less the 2,048 reply reserve, tool definitions counted) is not made and that agent stops (over_window); upstream fails with an error"
+  - id: 6
+    date: 2026-12-25
+    what: "a turn the run's cost limit does not hold is skipped; when every agent still in the run is refused in a row the run ends (cost limit)"
+
+# The harness (2026-12-25): the split (sealed/agentworld_split, scripts/aw_split.py), the agent-side runner
+# (runtime/agentworld/runner, scripts/aw_prepare_runner.py), our lock of the runtime (configs/agentworld_lock.json).
+split_dir: sealed/agentworld_split
+window: 32768
+reply_reserve: 2048
+

@@ -18,6 +18,7 @@ import os
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -51,6 +52,7 @@ class Server:
     proc: subprocess.Popen
     started: float
     ready_seconds: float = 0.0
+    timings: dict | None = None      # seconds from start() entry to each step (finding the parallel start delay)
 
     @property
     def base_url(self) -> str:
@@ -107,7 +109,7 @@ def allocate(run: str, c: dict[str, Any]) -> tuple[int, int]:
         fresh = float(c["start_timeout_seconds"]) + 30
         book = {k: v for k, v in book.items()
                 if (v.get("pid") and _alive(v["pid"])) or (v.get("pid") is None and time.time() - v.get("since", 0) < fresh)}
-        held = {p for v in book.values() for p in (v["game"], v["api"])}
+        held = {p for v in book.values() for p in (v["game"], v["api"], v.get("relay")) if p}
         for g in range(first - first % 2, last, 2):
             if g < first or g + 1 > last or g in held or g + 1 in held:
                 continue
@@ -116,6 +118,24 @@ def allocate(run: str, c: dict[str, Any]) -> tuple[int, int]:
                 book_path.write_text(json.dumps(book, indent=1))
                 return g, g + 1
     raise ServerError("no free port pair in the AgentWorld range")
+
+
+def allocate_relay(run: str) -> int:
+    """One more port of the range for the run's relay (survival.aw_relay), held under the run's entry of the book; the
+    run's server must have been started (its pair is in the book)."""
+    c = cfg()
+    first, last = int(c["ports"]["first"]), int(c["ports"]["last"])
+    with _ports_lock(ROOT / c["runs_dir"]) as book_path:
+        book = json.loads(book_path.read_text()) if book_path.exists() else {}
+        if run not in book:
+            raise ServerError(f"{run}: no port pair in the book (start the server first)")
+        held = {p for v in book.values() for p in (v["game"], v["api"], v.get("relay")) if p}
+        for p in range(last, first - 1, -1):           # from the top: the pairs are taken from the bottom
+            if p not in held and _port_free(p):
+                book[run]["relay"] = p
+                book_path.write_text(json.dumps(book, indent=1))
+                return p
+    raise ServerError("no free port for the relay in the AgentWorld range")
 
 
 def _record_pid(run: str, pid: int, c: dict[str, Any]) -> None:
@@ -149,6 +169,13 @@ def _mirror(app: Path, dest: Path) -> Path:
     return srv
 
 
+# The system read list is computed once per process and then cached (orchestra.sandbox.policy), but the computation
+# itself is not locked: servers started from several threads at once each computed it, contending for the
+# interpreter (2026-12-25: four at once took 31 s each instead of 2.8 s once). Built under this lock, the first
+# start computes it and the others find it in the cache. The sandbox code itself is unchanged.
+_POLICY_LOCK = threading.Lock()
+
+
 def server_policy(run_dir: Path, private: Path, c: dict[str, Any]) -> Policy:
     rt = ROOT / c["runtime_dir"]
     read = POL.system_reads() + [str(rt), str(POL.ensure_netguard().parent), str(run_dir)]
@@ -161,8 +188,11 @@ def start(run: str, *, env_extra: dict[str, str] | None = None, log_to: Path | N
     """Start the run's server and wait until its HTTP API answers. The caller must call stop()."""
     if not POL.enforced():
         raise ServerError("the sandbox is not enforced: the game server (third-party code) may not start")
+    T0 = time.time()
+    marks: dict[str, float] = {}
     c = cfg()
     game, api = allocate(run, c)
+    marks["allocated"] = time.time() - T0
     run_dir = ROOT / c["runs_dir"] / run
     if run_dir.exists():
         _release(run, c)
@@ -175,8 +205,12 @@ def start(run: str, *, env_extra: dict[str, str] | None = None, log_to: Path | N
         (run_dir / "app" / ".env").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
         private = run_dir / "private"
         private.mkdir()
-        pol = server_policy(run_dir, private, c)
+        marks["mirrored"] = time.time() - T0
+        with _POLICY_LOCK:
+            pol = server_policy(run_dir, private, c)
+        marks["policy_built"] = time.time() - T0
         pol_path = POL.write_policy(pol, private / "policy.json")
+        marks["policy_written"] = time.time() - T0
         node = ROOT / c["node"]
         bundle = ROOT / c["app"] / "packages" / "server" / "dist" / "main.cjs"   # scripts/aw_build_server.py (change 2)
         if not bundle.is_file():
@@ -186,15 +220,18 @@ def start(run: str, *, env_extra: dict[str, str] | None = None, log_to: Path | N
         env = POL.launcher_env(env)
         env["ADAMAS_SANDBOXED"] = "1"
         POL.grant(run_dir)
+        marks["granted"] = time.time() - T0
         full = [*POL.launcher(pol_path), str(node), "./dist/main.cjs"]
         from orchestra.sandbox.guard import assert_confined_launch
 
         assert_confined_launch(full, env, role="workspace_code")
+        marks["checked"] = time.time() - T0
         out = open(log_to or run_dir / "server.log", "ab")
         t0 = time.time()
         proc = subprocess.Popen(full, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        marks["spawned"] = time.time() - T0
         _record_pid(run, proc.pid, c)
-        srv = Server(run, run_dir, game, api, proc, t0)
+        srv = Server(run, run_dir, game, api, proc, t0, timings=marks)
         deadline = t0 + float(c["start_timeout_seconds"])
         while time.time() < deadline:
             if proc.poll() is not None:
@@ -203,6 +240,7 @@ def start(run: str, *, env_extra: dict[str, str] | None = None, log_to: Path | N
                 with urllib.request.urlopen(f"{srv.base_url}/ai/world-status", timeout=2) as r:
                     if r.status == 200:
                         srv.ready_seconds = time.time() - t0
+                        marks["ready"] = time.time() - T0
                         return srv
             except Exception:
                 pass

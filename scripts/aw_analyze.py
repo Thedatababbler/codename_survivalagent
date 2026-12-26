@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only analysis of the AgentWorld smoke and baseline runs (user instruction 2026-12-26, docs/AGENTWORLD.md §7).
 
-Starts no agent and no game server. Reads only ``outputs/aw_records/aw-{smoke,baseline}/*`` (evolution tasks only; the
+Starts no agent and no game server. Reads only ``outputs/aw_records/aw-{smoke,baseline,verify}/*`` (evolution tasks only; the
 test split is never opened). For every action it parses the runner log (round, agent, tool, arguments, result text),
 lines it up with the relay's call record of the same agent (cost), sizes the observation the agent saw that turn, and
 puts the action in one of four kinds by fixed rules:
@@ -151,7 +151,7 @@ def one_run(d: Path) -> tuple[dict, list[dict]]:
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     runs, rows = [], []
-    for batch in ("aw-smoke", "aw-baseline"):
+    for batch in ("aw-smoke", "aw-baseline", "aw-verify"):  # aw-verify added 2026-12-26 (§8.2)
         for d in sorted((REC / batch).iterdir()):
             r, a = one_run(d)
             r["batch"] = batch

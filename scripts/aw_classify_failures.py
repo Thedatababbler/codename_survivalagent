@@ -46,7 +46,10 @@ def digest(run: dict, acts: list[dict], tdef: dict) -> str:
     head = {"objective": tdef.get("objectives"), "task": tdef.get("task"), "max_action_steps": tdef.get("max_action_steps"),
             "agents": agents, "group": {"none": "broadcast chat, no context management",
                                         "pi0": "broadcast chat", "pi0_nocomm": "NO communication: chat and "
-                                        "transfer_items unavailable, other players hidden"}[run["group"]],
+                                        "transfer_items unavailable, other players hidden",
+                                        "pi0_verify": "broadcast chat; an agent's first complete is answered with its own "
+                                        "inventory and the objective (a [COMPLETION CHECK] result), its second complete "
+                                        "ends it"}[run["group"]],
             "rounds_played": run["rounds"], "end_reason_per_agent": run["ends"],
             "partial_success_fraction": run["psr"]}
     lines = [f"R{a['round']} {a['agent']}: {a['call']} -> {a['result'][:180]}" for a in acts]
@@ -79,7 +82,8 @@ def ask(text: str) -> tuple[dict, int, int]:
 
 
 def main() -> int:
-    runs = [r for r in json.loads((OUT / "runs.json").read_text()) if r["batch"] == "aw-baseline" and not r["success"]]
+    batch = sys.argv[1] if len(sys.argv) > 1 else "aw-baseline"  # aw-verify added 2026-12-26 (§8.2)
+    runs = [r for r in json.loads((OUT / "runs.json").read_text()) if r["batch"] == batch and not r["success"]]
     acts: dict[str, list[dict]] = {}
     for line in open(OUT / "actions.jsonl"):
         a = json.loads(line)
@@ -92,7 +96,7 @@ def main() -> int:
     def one(run: dict) -> None:
         if usage.get("all_replies_tokens", 0) + SPENT["prompt"] + SPENT["completion"] > CAP:
             raise SystemExit("classification allowance used up")
-        d = ROOT / "outputs/aw_records/aw-baseline" / run["run"]
+        d = ROOT / "outputs/aw_records" / batch / run["run"]
         tdef = json.loads((d / "trajectory.json").read_text())["task_definition"]
         res, pi, po = ask(digest(run, acts[run["run"]], tdef))
         if res.get("class") not in CLASSES:

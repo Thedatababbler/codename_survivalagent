@@ -23,6 +23,14 @@ sandbox, the upstream runner with our adapter in its sandbox as the agent user, 
     players still in the observation;
 10. every call's full input is saved (inputs.jsonl.gz: one row per executor call, the system prompt carries the
     radius-64 observation, the tool list stored once per agent).
+11. e12 (2026-12-26), the team's three functions in their sandboxed process: ``on_complete`` stops each agent's first
+    complete with a text built from its own state (its items, the objective), the second ends it; the stopped turn
+    is no action step; ``connect`` forwards a verbatim excerpt of the agent's own observation to the next teammate:
+    each link recorded (from, to, tokens), delivered with the receiver's next call, its tokens in that call's input;
+    ``remind_turn``'s text reaches the model in that call only; the relay's record holds the functions' branches;
+12. e12, the checks: a link that is not a verbatim excerpt, a link to oneself, a text of the wrong type, and a
+    function that tries to open a file all fall back to pi_0's value (recorded), and the run goes on; pi_0's three
+    functions change nothing (no link, no reminder, complete ends at once).
 
     .venv/bin/python scripts/positive_control_aw.py
 """
@@ -75,7 +83,9 @@ class Fake(BaseHTTPRequestHandler):
         else:
             turn = sum(1 for m in msgs if m["role"] == "assistant")
             system = msgs[0]["content"]
-            last = msgs[-1] if msgs and msgs[-1].get("role") == "tool" else {}
+            # the last tool result (e12 may add user messages after it: links, a note)
+            tail = [m for m in msgs[next((i for i in range(len(msgs) - 1, -1, -1) if msgs[i]["role"] == "assistant"), 0):] if m.get("role") == "tool"]
+            last = tail[-1] if tail else {}
             SEEN.append({"turn": turn, "tools": tools, "system": system, "last_tool": str(last.get("content", "")),
                          "user": "\n".join(str(m.get("content", "")) for m in msgs if m["role"] == "user"),
                          "notes": sum(1 for m in msgs if m["role"] == "user" and str(m.get("content", "")).startswith("[Context compacted"))})
@@ -110,16 +120,94 @@ def calls(res: dict) -> list[dict]:
     return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
 
-def one(base: str, group: str, cost: float = 1e9, window: int | None = None) -> dict:
+def one(base: str, group: str, cost: float = 1e9, window: int | None = None, team: dict | None = None) -> dict:
     SEEN.clear()
     old = RELAY.WINDOW
     if window:
         RELAY.WINDOW = window
     try:
         return RUN.run_one(batch="pc-aw", task=TASK, group=group, cost_limit=cost, rep=0, model=MODEL,
-                           base_url=base, api_key="scripted")
+                           base_url=base, api_key="scripted", team_functions=team)
     finally:
         RELAY.WINDOW = old
+
+
+E12_GOOD = {
+    "on_complete": (
+        "def on_complete(state):\n"
+        "    if state['completes_stopped'] >= 1:\n"
+        "        return None\n"
+        "    held = ', '.join([i['key'] + ' x' + str(i['count']) for i in state['inventory']])\n"
+        "    return 'Objective: ' + state['objective'] + ' Held: ' + held\n"),
+    "connect": (
+        "def connect(state):\n"
+        "    me = state['me']\n"
+        "    others = [c for c in state['team'] if c != me]\n"
+        "    loc = state['observation'].get('location') or {}\n"
+        "    text = '\"x\": ' + str(loc.get('x'))\n"
+        "    return [{'to': others[0], 'text': text}] if loc else []\n"),
+    "remind_turn": (
+        "def remind_turn(state):\n"
+        "    return 'TURN-NOTE ' + str(state['turn']) if state['turn'] % 2 == 1 else None\n"),
+}
+E12_BAD = {
+    "on_complete": "def on_complete(state):\n    return 7\n",
+    "connect": (
+        "def connect(state):\n"
+        "    me = state['me']\n"
+        "    if state['turn'] == 1:\n"
+        "        return [{'to': me, 'text': 'status'}]\n"
+        "    return [{'to': [c for c in state['team'] if c != me][0], 'text': 'NOT-IN-THE-OBSERVATION-zzqq'}]\n"),
+    "remind_turn": "def remind_turn(state):\n    return open('/etc/hostname').read()\n",
+}
+
+
+def e12_checks(base: str) -> None:
+    import gzip
+
+    from survival import aw_policy as AWP
+    mark = AWP.CHECK_MARK
+    r = one(base, "e12", team=E12_GOOD)
+    rd = RUN.RECORDS / r["batch"] / r["run"]
+    ev = [json.loads(x) for x in (rd / "events.jsonl").read_text().splitlines()] if (rd / "events.jsonl").exists() else []
+    icp = [e for e in ev if e["event"] == "complete_intercepted"]
+    seen_checks = [s["last_tool"] for s in SEEN if mark in s["last_tool"]]
+    ok(len(icp) == 3 and len({e["agent"] for e in icp}) == 3 and len(seen_checks) == 3 and all("Objective: " in x and " Held: " in x for x in seen_checks)
+       and r.get("runner_exit") == 0 and r.get("actions_upstream") == 0,
+       f"11. on_complete: one stop per agent with its own text, the second complete ends it, no action step counted ({len(icp)} stops, rounds {r.get('rounds')}, actions {r.get('actions_upstream')})")
+    links = [json.loads(x) for x in (rd / "links.jsonl").read_text().splitlines()] if (rd / "links.jsonl").exists() else []
+    made = [x for x in links if x["event"] == "made"]
+    dlv = [x for x in links if x["event"] == "delivered"]
+    fwd = [s for s in SEEN if "[Forwarded from teammate A" in s["user"]]
+    cs = [c for c in calls(r) if c["kind"] == "executor"]
+    ok(len(made) >= 6 and len(dlv) >= 3 and all(x["from"] != x["to"] and x["tokens"] > 0 for x in made) and len(fwd) >= 3
+       and all(c.get("extra_tokens", 0) > 0 for c in cs if c.get("extra_messages")),
+       f"11. connect: {len(made)} links made, {len(dlv)} delivered, recorded with from/to/tokens; receivers saw them in their input; the call's input counts them")
+    rows = [json.loads(x) for x in gzip.open(rd / "inputs.jsonl.gz", "rt")]
+    with_note = [x for x in rows if any("TURN-NOTE" in str(m.get("content")) for m in x["messages"])]
+    note_once = all(sum("TURN-NOTE" in str(m.get("content")) for m in x["messages"]) == 1 for x in with_note)
+    ok(bool(with_note) and note_once and len(with_note) < len(rows),
+       f"11. remind_turn: the text reached {len(with_note)} of {len(rows)} calls, once each (this call only)")
+    tf = r["relay"].get("team_functions") or {}
+    br = tf.get("branches") or {}
+    ok(tf.get("fallbacks") == 0 and set(br) == {"on_complete", "connect", "remind_turn"} and all(br["remind_turn"].values()),
+       f"11. the relay records the functions' calls and branches, no fallback ({tf.get('calls')}, fallbacks {tf.get('fallbacks')})")
+
+    r = one(base, "e12", team=E12_BAD)
+    tf = (r.get("relay") or {}).get("team_functions") or {}
+    kinds = tf.get("fallback_kinds") or {}
+    rd = RUN.RECORDS / r["batch"] / r["run"]
+    links = [json.loads(x) for x in (rd / "links.jsonl").read_text().splitlines()] if (rd / "links.jsonl").exists() else []
+    ok(r.get("runner_exit") == 0 and not links and not any(mark in s["last_tool"] for s in SEEN)
+       and kinds.get("on_complete:type", 0) >= 3 and kinds.get("connect:recipient", 0) >= 1 and kinds.get("connect:not_verbatim", 0) >= 1
+       and any(k.startswith("remind_turn:") for k in kinds),
+       f"12. wrong values fall back to pi_0's and the run goes on: {kinds}")
+    r = one(base, "e12", team={})
+    tf = (r.get("relay") or {}).get("team_functions") or {}
+    rd = RUN.RECORDS / r["batch"] / r["run"]
+    ok(r.get("runner_exit") == 0 and not (rd / "links.jsonl").exists() and (r["relay"]["counts"].get("reminders") == 0)
+       and r["relay"]["counts"].get("complete_intercepted") == 0 and r.get("rounds") == 7 and tf.get("branches") == {},
+       f"12. pi_0's three functions: no link, no reminder, complete ends at once (rounds {r.get('rounds')})")
 
 
 def main() -> int:
@@ -211,6 +299,8 @@ def main() -> int:
        and all("=== NO CHAT ===" in s["user"] for s in SEEN) and all('"players": [' in s["system"] and '"name": "t09_' in s["system"] for s in SEEN[3:])
        and r.get("runner_exit") == 0,
        f"9. pi0_chatoff: chat not offered, transfer offered, no chat at the router, the prompt says so, players visible (offered {sorted(offered)})")
+
+    e12_checks(base)
 
     LONG["on"] = True
     r = one(base, "pi0", window=12000)   # task 9: the first calls take 0.45-0.66 of this window; long replies fill it

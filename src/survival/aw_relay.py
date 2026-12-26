@@ -22,7 +22,12 @@ this relay, on a loopback port of the run's own (outside every port other confin
   error, timeout are tried again, up to 8 more times); the service's key stays here;
 - routes chat: every message sent is recorded; the route decides who may read it (``broadcast``: every agent, as
   upstream). The chat history an agent reads is filtered to what the route lets it see;
-- has the early-stop checks made on the sealed side (``survival.aw_score``) and answers only stop / go on.
+- has the early-stop checks made on the sealed side (``survival.aw_score``) and answers only stop / go on;
+- e12 (2026-12-26, docs/AGENTWORLD.md section 9), only when ``coord`` is given: the team's three functions of
+  ``survival.aw_policy``. Before an agent's call, ``connect`` (verbatim excerpts of what this agent sees, to
+  teammates: queued, delivered with the receiver's next call as a user message, recorded in ``links.jsonl``) and
+  ``remind_turn`` (a user message for this call only); the links queued for this agent are added to this call. When
+  an agent calls ``complete``, the agent side asks ``/complete``: ``on_complete`` decides whether it ends.
 """
 
 from __future__ import annotations
@@ -149,7 +154,10 @@ class AgentContext:
 class Relay:
     def __init__(self, *, run: str, record_dir: Path, token: str, model: str, prices: COST.Prices, cost_limit: float,
                  group: str, base_url: str, api_key: str, check: Callable[[dict], bool], route: str = "broadcast",
-                 skills: Any = None, instruction: str = "", summary_prompt: str = "", send: Callable[[dict], dict] | None = None):
+                 skills: Any = None, instruction: str = "", summary_prompt: str = "", send: Callable[[dict], dict] | None = None,
+                 coord: dict[str, Any] | None = None):
+        """``coord`` (e12): {"sources": {fn: code}, "codes": {user name: A1..}, "objective": text, "max_actions": n,
+        "sandboxed": bool (default True)}."""
         if group not in ("none", "pi0"):
             raise ValueError(f"unknown group {group!r}")
         if group == "pi0" and skills is None:
@@ -173,6 +181,21 @@ class Relay:
                        "chat_views": 0, "checks": 0, "stops": 0, "summary_calls": 0, "overruns": 0}
         self.server: ThreadingHTTPServer | None = None
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.coord = coord
+        self.inbox: dict[str, list[dict]] = {}
+        self.intercepts: dict[str, int] = {}
+        self.completes: dict[str, int] = {}
+        self.link_rows: list[dict] = []
+        self.aw_policy = None
+        if coord is not None:
+            if group != "pi0":
+                raise ValueError("the team's functions run with pi_0's context management only")
+            from survival import aw_policy as AWP
+
+            self.aw_policy = AWP.AwPolicy(dict(coord["sources"]), self.dir, sandboxed=bool(coord.get("sandboxed", True)))
+            self.codes = {str(u): str(c) for u, c in coord["codes"].items()}
+            self.counts.update({"links": 0, "link_tokens": 0, "links_delivered": 0, "reminders": 0, "reminder_tokens": 0,
+                                "completes": 0, "complete_intercepted": 0})
 
     def _service(self, role: str, request: dict) -> dict:
         """``survival.service.call``'s rule (same errors, same waits), with this run's own record of the failed tries:
@@ -292,7 +315,8 @@ class Relay:
             before = ctx.compactions
             if ctx.policy is not None:
                 self._manage(ctx)
-            n_in = ctx.window.count(ctx.messages)
+            extra = self._coord_turn(ctx) if self.aw_policy is not None else []
+            n_in = ctx.window.count(ctx.messages + extra)
             forced = False
             if n_in > usable() and ctx.policy is not None:
                 forced = ctx.policy.compact(ctx, why="forced: over the window", program=True)
@@ -303,7 +327,7 @@ class Relay:
             if n_in > usable():
                 ctx.stopped = "over_window"
                 self.counts["over_window"] += 1
-                self.log("calls", {"kind": "over_window", "agent": name, "call": ctx.n_calls, "n_in": n_in, "window": usable()})
+                self.log("calls", {"kind": "over_window", "agent": name, "call": ctx.n_calls, "n_in": n_in, "window": usable(), "extra": len(extra)})
                 return {"aw": "over_window"}
             pi, po = self.prices.of(self.model)
             held = n_in * pi + MAX_TOKENS * po
@@ -312,7 +336,7 @@ class Relay:
                 self.log("calls", {"kind": "skipped", "agent": name, "call": ctx.n_calls, "n_in": n_in, "held": held,
                                    "left": self.budget.left()})
                 return {"aw": "skip"}
-            wire = [{k: m[k] for k in WIRE_KEYS if k in m} for m in ctx.messages]
+            wire = [{k: m[k] for k in WIRE_KEYS if k in m} for m in ctx.messages + extra]
             req = {"model": self.model, "messages": wire, "tools": tools, "tool_choice": "required",
                    "parallel_tool_calls": False, "max_tokens": MAX_TOKENS}
             self._save_input(name, ctx.n_calls + 1, wire, tools)
@@ -351,7 +375,13 @@ class Relay:
                                "units": actual, "tool": fn[0]["name"] if fn else None, "tool_calls": len(tcs),
                                "context": round(n_in / usable(), 4), "chat_block_in": chat_in, "messages": len(wire),
                                "server_in": u.get("prompt_tokens"), "server_out": u.get("completion_tokens"), "usage": u,
-                               "finish": (resp.get("choices") or [{}])[0].get("finish_reason"), "seconds": round(time.time() - t0, 2)})
+                               "finish": (resp.get("choices") or [{}])[0].get("finish_reason"), "seconds": round(time.time() - t0, 2),
+                               "extra_messages": len(extra), "extra_tokens": CB.count(extra) if extra else 0})
+            for m in extra:
+                for row in m.get("_links", []):
+                    row["delivered_call"] = ctx.n_calls
+                    self.counts["links_delivered"] += 1
+                    self.log("links", {**row, "event": "delivered"})
             return {"response": resp}
 
     def _save_input(self, name: str, call: int, wire: list[dict], tools: list) -> None:
@@ -364,6 +394,89 @@ class Relay:
             row["tools"] = tools
         with gzip.open(self.dir / "inputs.jsonl.gz", "at", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    # ------------------------------------------------------------------ e12: the team's functions
+
+    def _state(self, ctx: AgentContext, observation_text: str | None = None) -> tuple[dict, list[str]]:
+        from survival import aw_policy as AWP
+
+        system = str(ctx.messages[0].get("content") or "") if ctx.messages else ""
+        obs_text, obs, chat = AWP.split_system(system)
+        if observation_text is not None:
+            obs_text, obs = observation_text, AWP.parse_observation(observation_text)
+        items, worn = AWP.inventory_of(obs)
+        acts = AWP.actions_of(ctx.messages)
+        me = self.codes.get(ctx.name, "other")
+        team = sorted(set(self.codes.values()))
+        state = {"me": me, "team": team, "objective": str(self.coord.get("objective", "")),
+                 "observation": obs if isinstance(obs, dict) else {}, "inventory": items, "equipped": worn,
+                 "chats": AWP.chats_of(chat, self.codes), "actions": acts[-AWP.ACTIONS_SHOWN:], "actions_total": len(acts),
+                 "turn": ctx.n_calls + 1, "max_actions": int(self.coord.get("max_actions") or 0),
+                 "cost_share": round(self.cost_share(), 4), "completes": self.completes.get(ctx.name, 0),
+                 "completes_stopped": self.intercepts.get(ctx.name, 0)}
+        last = acts[-1]["result"] if acts else ""
+        full_last = ""
+        for m in reversed(ctx.messages):
+            if m.get("role") == "tool":
+                full_last = str(m.get("content") or "")
+                break
+        shown = json.dumps(obs, indent=2) if isinstance(obs, dict) else ""
+        return state, [x for x in (*AWP.material(obs_text, full_last or last, chat), shown) if x]
+
+    def _coord_turn(self, ctx: AgentContext) -> list[dict]:
+        """Before ``ctx``'s call: its links out (queued for the receivers), its links in, its reminder."""
+        from survival import aw_policy as AWP
+
+        state, sources = self._state(ctx)
+        me, team = state["me"], state["team"]
+        links = self.aw_policy.call("connect", state, lambda v: AWP.check_links(v, me, team, sources))
+        by_code = {c: u for u, c in self.codes.items()}
+        for x in links:
+            to = by_code.get(x["to"])
+            if to is None:
+                continue
+            row = {"from": me, "to": x["to"], "tokens": x["tokens"], "made_call": ctx.n_calls + 1}
+            self.inbox.setdefault(to, []).append({**row, "text": x["text"]})
+            self.counts["links"] += 1
+            self.counts["link_tokens"] += x["tokens"]
+            self.link_rows.append(row)
+            self.log("links", {**row, "event": "made"})
+        extra: list[dict] = []
+        for x in self.inbox.pop(ctx.name, []):
+            msg = AWP.LINK_HEAD.format(code=x["from"]) + "\n" + x["text"]
+            extra.append({"role": "user", "content": msg,
+                          "_links": [{"from": x["from"], "to": x["to"], "tokens": CB.count([{"role": "user", "content": msg}]),
+                                      "made_call": x["made_call"]}]})
+        note = self.aw_policy.call("remind_turn", state, AWP.check_remind)
+        if note:
+            extra.append({"role": "user", "content": note})
+            self.counts["reminders"] += 1
+            self.counts["reminder_tokens"] += text_tokens(note)
+            self.log("events", {"agent": ctx.name, "event": "remind_turn", "call": ctx.n_calls + 1, "tokens": text_tokens(note)})
+        return extra
+
+    def on_complete(self, name: str, claim: str, observation: str) -> dict:
+        from survival import aw_policy as AWP
+
+        with self.lock:
+            ctx = self._context(name)
+            self.completes[name] = self.completes.get(name, 0) + 1
+            self.counts["completes"] += 1
+            if self.aw_policy is None or self.intercepts.get(name, 0) >= AWP.MAX_INTERCEPTS:
+                self.log("events", {"agent": name, "event": "complete_allowed", "call": ctx.n_calls, "asked": False})
+                return {"block": False}
+            state, _ = self._state(ctx, observation_text=observation)
+            state["claim"] = str(claim)[:2000]
+            state["completes"] = self.completes[name]
+            v = self.aw_policy.call("on_complete", state, AWP.check_on_complete)
+            if v is None:
+                self.log("events", {"agent": name, "event": "complete_allowed", "call": ctx.n_calls, "asked": True})
+                return {"block": False}
+            self.intercepts[name] = self.intercepts.get(name, 0) + 1
+            self.counts["complete_intercepted"] += 1
+            text = AWP.CHECK_MARK + "\n" + v
+            self.log("events", {"agent": name, "event": "complete_intercepted", "call": ctx.n_calls, "tokens": text_tokens(text)})
+            return {"block": True, "text": text}
 
     def note(self, name: str, event: str, text: str) -> dict:
         with self.lock:
@@ -419,6 +532,8 @@ class Relay:
                         out = relay.chat_view(str(body["agent"]), list(body.get("messages") or []))
                     elif self.path == "/note":
                         out = relay.note(str(body["agent"]), str(body.get("event", ""))[:64], str(body.get("text", ""))[:4000])
+                    elif self.path == "/complete":
+                        out = relay.on_complete(str(body["agent"]), str(body.get("claim", ""))[:4000], str(body.get("observation", "")))
                     elif self.path == "/check":
                         out = relay.early_check(dict(body.get("trajectory") or {}))
                     else:
@@ -445,9 +560,17 @@ class Relay:
         for ctx in self.agents.values():
             if ctx.policy is not None:
                 ctx.policy.close()
+        if self.aw_policy is not None:
+            for to, xs in self.inbox.items():
+                for x in xs:
+                    self.log("links", {"from": x["from"], "to": x["to"], "tokens": x["tokens"], "made_call": x["made_call"], "event": "never_delivered"})
+            self.aw_policy.close()
 
     def record(self) -> dict[str, Any]:
         per_agent = {n: {"calls": c.n_calls, "compactions": c.compactions, "stopped": c.stopped,
                          "fallbacks": len(c.policy.fallbacks) if c.policy is not None else 0} for n, c in self.agents.items()}
-        return {"counts": dict(self.counts), "agents": per_agent, "cost_units": self.book.units(),
-                "cost": COST.shown(self.book.units()), "book": self.book.record()}
+        out = {"counts": dict(self.counts), "agents": per_agent, "cost_units": self.book.units(),
+               "cost": COST.shown(self.book.units()), "book": self.book.record()}
+        if self.aw_policy is not None:
+            out["team_functions"] = {**self.aw_policy.record(), "intercepts": dict(self.intercepts), "completes": dict(self.completes)}
+        return out

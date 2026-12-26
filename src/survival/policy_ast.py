@@ -13,7 +13,9 @@ from survival.policy_child import SAFE_BUILTINS
 
 SIGNATURES = {"decide": ("state",), "compact": ("messages", "state", "tools"), "remind": ("state",),
               # the local stack (survival.lh.policy, 2026-12-02); the ContextBench setting knows the first three only
-              "handoff": ("messages", "state", "tools"), "observe": ("output", "state")}
+              "handoff": ("messages", "state", "tools"), "observe": ("output", "state"),
+              # AgentWorld e12 (2026-12-26, survival.aw_policy): the three functions of the team's coordination
+              "on_complete": ("state",), "connect": ("state",), "remind_turn": ("state",)}
 MAX_CHARS = 12_000
 INT_MAX = 100                       # as in a skill's header: larger integers are absolute amounts
 FLOAT_MAX = 100.0

@@ -49,7 +49,10 @@ def digest(run: dict, acts: list[dict], tdef: dict) -> str:
                                         "transfer_items unavailable, other players hidden",
                                         "pi0_verify": "broadcast chat; an agent's first complete is answered with its own "
                                         "inventory and the objective (a [COMPLETION CHECK] result), its second complete "
-                                        "ends it"}[run["group"]],
+                                        "ends it",
+                                        "e12": "broadcast chat; the team's coordination rules under evolution may stop a "
+                                        "complete (a [COMPLETION CHECK] result), forward excerpts between teammates and add "
+                                        "notes"}.get(run["group"], "broadcast chat"),
             "rounds_played": run["rounds"], "end_reason_per_agent": run["ends"],
             "partial_success_fraction": run["psr"]}
     lines = [f"R{a['round']} {a['agent']}: {a['call']} -> {a['result'][:180]}" for a in acts]

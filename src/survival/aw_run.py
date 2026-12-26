@@ -18,6 +18,9 @@ Groups (the task's own communication setting of upstream ``ExperimentConfig``):
     pi0_verify  as pi0, and each agent's first ``complete`` is answered with its own inventory and the objective text;
                 its next ``complete`` ends it (2026-12-26, docs/AGENTWORLD.md section 8)
     pi0_chatoff as pi0 with chat cut and item transfers kept (2026-12-26; built and checked, not run yet)
+    e12         as pi0, and the team's three functions of ``survival.aw_policy`` (``team_functions``: {fn: code};
+                missing ones are pi_0's) through the relay; every complete is put to ``on_complete`` (2026-12-26,
+                docs/AGENTWORLD.md section 9)
 """
 
 from __future__ import annotations
@@ -48,7 +51,8 @@ RUNNER = RT / "runner"
 PY = RT / "venv" / "bin" / "python"
 RECORDS = ROOT / "outputs" / "aw_records"
 GROUPS = {"none": ("none", []), "pi0": ("pi0", []), "pi0_nocomm": ("pi0", ["--no-communication"]),
-          "pi0_verify": ("pi0", ["--verify-complete"]), "pi0_chatoff": ("pi0", ["--no-chat"])}
+          "pi0_verify": ("pi0", ["--verify-complete"]), "pi0_chatoff": ("pi0", ["--no-chat"]),
+          "e12": ("pi0", ["--policy-complete"])}
 RUN_TIMEOUT = 6 * 3600
 
 
@@ -59,7 +63,8 @@ def runner_policy(work: Path, private: Path, api_port: int, relay_port: int) -> 
 
 
 def run_one(*, batch: str, task: int, group: str, cost_limit: float, rep: int, model: str, allow_test: bool = False,
-            base_url: str | None = None, api_key: str | None = None) -> dict[str, Any]:
+            base_url: str | None = None, api_key: str | None = None, team_functions: dict[str, str] | None = None,
+            label: str | None = None) -> dict[str, Any]:
     if group not in GROUPS:
         raise ValueError(f"unknown group {group!r}")
     if not POL.enforced():
@@ -68,11 +73,13 @@ def run_one(*, batch: str, task: int, group: str, cost_limit: float, rep: int, m
     prices = COST.load()
     prices.of(model)                                     # a model without a price: the run does not start
     yaml_path, _, _, key = SCORE.task_files(task, allow_test=allow_test)
-    run = f"{batch}-t{task:02d}-{group}-r{rep}-{uuid.uuid4().hex[:6]}"
+    if (group == "e12") != (team_functions is not None):
+        raise ValueError("the team's functions go with the group e12, and only with it")
+    run = f"{batch}-t{task:02d}-{label or group}-r{rep}-{uuid.uuid4().hex[:6]}"
     rec = RECORDS / batch / run
     rec.mkdir(parents=True)
     t0 = time.time()
-    out: dict[str, Any] = {"run": run, "batch": batch, "task": task, "task_key": key, "group": group, "rep": rep,
+    out: dict[str, Any] = {"run": run, "batch": batch, "task": task, "task_key": key, "group": group, "label": label or group, "rep": rep,
                            "model": model, "cost_limit": cost_limit, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     srv = SERVER.start(run)
     relay = None
@@ -88,10 +95,17 @@ def run_one(*, batch: str, task: int, group: str, cost_limit: float, rep: int, m
             skills = load_skillset(ROOT / "configs" / "cb_skills_pi0")
             summary_prompt = role("summary")
         task_doc = yaml.safe_load(yaml_path.read_text())
+        coord = None
+        if team_functions is not None:
+            users = [str(task_doc[k]["username"]) for k in sorted((k for k in task_doc if str(k).startswith("agent_")), key=lambda k: int(str(k).split("_")[1]))]
+            obj = task_doc.get("objectives") or {}
+            objective = str(obj.get("primary", "")) + "".join(f" - {x}" for x in obj.get("secondary") or [])
+            coord = {"sources": dict(team_functions), "codes": {u: f"A{i + 1}" for i, u in enumerate(users)},
+                     "objective": objective, "max_actions": int(task_doc.get("max_action_steps") or 0)}
         relay = Relay(run=run, record_dir=rec, token=token, model=model, prices=prices, cost_limit=cost_limit, group=mgmt,
                       base_url=base_url or SITE.env("OPENAI_BASE_URL"), api_key=api_key or SITE.env("OPENAI_API_KEY"),
                       check=lambda traj: SCORE.check(run, traj, task, allow_test=allow_test),
-                      skills=skills, instruction=_instruction(task_doc), summary_prompt=summary_prompt)
+                      skills=skills, instruction=_instruction(task_doc), summary_prompt=summary_prompt, coord=coord)
         relay.serve(relay_port)
         work = srv.run_dir / "runner"
         private = srv.run_dir / "runner_private"

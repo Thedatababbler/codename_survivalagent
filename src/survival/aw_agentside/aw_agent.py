@@ -17,6 +17,10 @@ OpenAI-compatible agent with two methods replaced, nothing else of the upstream 
    is instead this agent's own inventory, read from its own observation (the same call that builds its system
    prompt), and the task's objective text as the task file states it; the agent is asked to confirm. Its next
    ``complete`` is carried out as upstream. Once per agent. Nothing from a checker or from another agent goes in.
+4. ``_execute_tool_call`` with ``policy_complete`` set (e12, 2026-12-26, docs/AGENTWORLD.md section 9): every
+   ``complete`` first goes to the relay (``/complete``) with the agent's claim and its own fresh observation; the
+   relay's ``on_complete`` function answers whether it ends. When it does not, the relay's text (which begins with
+   ``[COMPLETION CHECK]``) is the tool's result.
 """
 
 from __future__ import annotations
@@ -109,8 +113,22 @@ class SurvivalAgent(OpenAIAgent):
         self.verify_complete = False      # set by aw_runner for the group "pi_0 + verify before complete"
         self.objective_text = ""
         self.complete_checked = False
+        self.policy_complete = False      # e12: set by aw_runner (--policy-complete)
 
     def _execute_tool_call(self, tool_call: Dict[str, Any]) -> str:
+        if self.policy_complete and tool_call.get("name") == "complete":
+            args = tool_call.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            claim = str((args or {}).get("response", "")) if isinstance(args, dict) else ""
+            obs = self.game_tools.observe_environment({"radius": 64})
+            d = relay("/complete", {"agent": self.relay_agent, "claim": claim, "observation": str(obs)}, 120)
+            if d.get("block"):
+                return str(d.get("text") or CHECK_MARK)
+            return super()._execute_tool_call(tool_call)
         if self.verify_complete and not self.complete_checked and tool_call.get("name") == "complete":
             self.complete_checked = True
             text = check_text(self.objective_text, self.game_tools.observe_environment({"radius": 64}))

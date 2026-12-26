@@ -69,8 +69,18 @@ def manifest() -> dict[str, Any]:
 
 
 def task_files(n: int, *, allow_test: bool = False) -> tuple[Path, Path, Path, str]:
-    """(task YAML, checker, verifier_utils.py, task key) of main task ``n`` from the sealed split."""
+    """(task YAML, checker, verifier_utils.py, task key) of main task ``n`` from the sealed split; ``n`` > 100: the
+    chosen variant of evolution task ``n`` - 100 (``scripts/aw_variants.py``)."""
     m = manifest()
+    if n > 100:                                        # e12 (2026-12-26): the variant of evolution task n - 100
+        if n - 100 not in m["evo"]:
+            raise ScoreError(f"task {n} is not the variant of an evolution task")
+        d = SPLIT / "evo_variants"
+        v = json.loads((d / "variants.json").read_text())["variants"][str(n)]
+        y, ck = d / v["yaml"], d / v["checker"]
+        if not y.is_file() or not ck.is_file():
+            raise ScoreError(f"task {n}: the variant's files are missing from the sealed split")
+        return y, ck, d / "verifier_utils.py", v["yaml"][:-5]
     part = "evo" if n in m["evo"] else "test" if n in m["test"] else None
     if part is None:
         raise ScoreError(f"task {n} is in neither part of the split")

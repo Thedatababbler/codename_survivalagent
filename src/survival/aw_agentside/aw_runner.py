@@ -15,11 +15,13 @@ Two switches of ours (docs/AGENTWORLD.md section 8):
 
 * ``--verify-complete``: each agent's first ``complete`` is intercepted by ``aw_agent`` (its own inventory and the
   objective text are returned). Such a turn neither ends the agent nor counts as an action step.
+* ``--policy-complete`` (e12): every ``complete`` is put to the relay's ``on_complete`` first (``aw_agent``); a
+  stopped one neither ends the agent nor counts as an action step.
 * ``--no-chat``: chat cut, item transfers kept: no chat tool, no chat history, other players stay visible, and a
   line in the task prompt says so. (Upstream's ``--no-communication`` cuts transfers too.)
 
     python aw_runner.py --task <task.yaml> --agent <agent.yaml> --output <dir>
-                        [--no-communication | --no-chat] [--verify-complete]
+                        [--no-communication | --no-chat] [--verify-complete | --policy-complete]
 """
 
 from __future__ import annotations
@@ -44,10 +46,11 @@ def _agent(state):
 
 
 class SurvivalRunner(R.TaskRunner):
-    def __init__(self, *a, verify_complete: bool = False, no_chat: bool = False, **kw):
+    def __init__(self, *a, verify_complete: bool = False, no_chat: bool = False, policy_complete: bool = False, **kw):
         super().__init__(*a, **kw)
         self._refused_in_row = 0
         self.verify_complete = verify_complete
+        self.policy_complete = policy_complete
         self.no_chat = no_chat
 
     def _initialize_agents(self, task_config):
@@ -59,6 +62,8 @@ class SurvivalRunner(R.TaskRunner):
             if self.no_chat:
                 self.experiment.apply_agent_restrictions(a, allow_chat=False, allow_transfer=True,
                                                          hide_chat_history=True, hide_other_players=False)
+            if self.policy_complete:
+                a.policy_complete = True
             if self.verify_complete:
                 obj = task_config.objectives or {}
                 text = str(obj.get("primary", ""))
@@ -73,7 +78,7 @@ class SurvivalRunner(R.TaskRunner):
         return p + NO_CHAT_NOTE if self.no_chat else p
 
     def _is_complete_action(self, response):
-        if self.verify_complete and CHECK_MARK in (response or ""):
+        if (self.verify_complete or self.policy_complete) and CHECK_MARK in (response or ""):
             return False
         return super()._is_complete_action(response)
 
@@ -97,7 +102,7 @@ class SurvivalRunner(R.TaskRunner):
                 return False, f"[turn skipped] {e}"
             return True, f"[turn skipped] {e}"
         self._refused_in_row = 0
-        if self.verify_complete and CHECK_MARK in str(out[1] if isinstance(out, tuple) else out):
+        if (self.verify_complete or self.policy_complete) and CHECK_MARK in str(out[1] if isinstance(out, tuple) else out):
             agent_state.action_count = max(0, agent_state.action_count - 1)   # the check is not an action step
         return out
 
@@ -115,13 +120,17 @@ def main() -> int:
     ap.add_argument("--no-communication", action="store_true")
     ap.add_argument("--no-chat", action="store_true")
     ap.add_argument("--verify-complete", action="store_true")
+    ap.add_argument("--policy-complete", action="store_true")
     a = ap.parse_args()
+    if a.verify_complete and a.policy_complete:
+        ap.error("--verify-complete and --policy-complete exclude each other")
     if a.no_chat and a.no_communication:
         ap.error("--no-chat and --no-communication exclude each other")
     exp = ExperimentConfig(no_communication=bool(a.no_communication))
     exp.validate()
     runner = SurvivalRunner(a.agent, a.output, use_split_screen=False, dump_prompts=False, experiment=exp,
-                            verify_complete=bool(a.verify_complete), no_chat=bool(a.no_chat))
+                            verify_complete=bool(a.verify_complete), no_chat=bool(a.no_chat),
+                            policy_complete=bool(a.policy_complete))
     runner.run_single_task(a.task)
     return 0
 

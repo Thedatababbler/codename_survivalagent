@@ -15,6 +15,9 @@ Groups (the task's own communication setting of upstream ``ExperimentConfig``):
     pi0         pi_0's functions on each agent's context, broadcast chat
     pi0_nocomm  pi_0's functions, communication cut (upstream ``--no-communication``: no chat, no transfer, no chat
                 history, other players not shown)
+    pi0_verify  as pi0, and each agent's first ``complete`` is answered with its own inventory and the objective text;
+                its next ``complete`` ends it (2026-12-26, docs/AGENTWORLD.md section 8)
+    pi0_chatoff as pi0 with chat cut and item transfers kept (2026-12-26; built and checked, not run yet)
 """
 
 from __future__ import annotations
@@ -44,7 +47,8 @@ RT = ROOT / "runtime" / "agentworld"
 RUNNER = RT / "runner"
 PY = RT / "venv" / "bin" / "python"
 RECORDS = ROOT / "outputs" / "aw_records"
-GROUPS = {"none": ("none", False), "pi0": ("pi0", False), "pi0_nocomm": ("pi0", True)}
+GROUPS = {"none": ("none", []), "pi0": ("pi0", []), "pi0_nocomm": ("pi0", ["--no-communication"]),
+          "pi0_verify": ("pi0", ["--verify-complete"]), "pi0_chatoff": ("pi0", ["--no-chat"])}
 RUN_TIMEOUT = 6 * 3600
 
 
@@ -60,7 +64,7 @@ def run_one(*, batch: str, task: int, group: str, cost_limit: float, rep: int, m
         raise ValueError(f"unknown group {group!r}")
     if not POL.enforced():
         raise RuntimeError("the sandbox is not enforced: no AgentWorld run starts")
-    mgmt, nocomm = GROUPS[group]
+    mgmt, flags = GROUPS[group]
     prices = COST.load()
     prices.of(model)                                     # a model without a price: the run does not start
     yaml_path, _, _, key = SCORE.task_files(task, allow_test=allow_test)
@@ -110,8 +114,7 @@ def run_one(*, batch: str, task: int, group: str, cost_limit: float, rep: int, m
         POL.grant(private)
         cmd = [*POL.launcher(pol_path), str(PY), str(RUNNER / "aw_runner.py"), "--task", str(task_copy),
                "--agent", str(work / "agent.yaml"), "--output", str(work / "out")]
-        if nocomm:
-            cmd.append("--no-communication")
+        cmd += flags
         from orchestra.sandbox.guard import assert_confined_launch
 
         assert_confined_launch(cmd, env, role="agentworld runner")

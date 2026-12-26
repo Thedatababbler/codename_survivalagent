@@ -135,10 +135,10 @@ class Batch:
             return False
         return True
 
-    def baseline(self) -> None:
+    def baseline(self, phase: str = "baseline", groups: tuple = GROUPS) -> None:
         m = SCORE.manifest()
-        jobs = [(t, g, r) for r in range(REPS) for t in m["baseline_8"] for g in GROUPS]
-        queue = [j for j in jobs if not self.done("baseline", *j)]
+        jobs = [(t, g, r) for r in range(REPS) for t in m["baseline_8"] for g in groups]
+        queue = [j for j in jobs if not self.done(phase, *j)]
         lost_in_row = 0
         with ThreadPoolExecutor(self.parallel) as ex:
             running: dict = {}
@@ -150,7 +150,7 @@ class Batch:
                             self.save()
                         break
                     j = queue.pop(0)
-                    running[ex.submit(self.one, "baseline", *j)] = j
+                    running[ex.submit(self.one, phase, *j)] = j
                 if not running:
                     break
                 fin, _ = wait(list(running), return_when=FIRST_COMPLETED)

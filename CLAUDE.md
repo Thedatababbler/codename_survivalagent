@@ -104,3 +104,4 @@ started and no workspace code may be run in this project. Section format of rule
 - 分题（2026-12-25，种子 1225/1226，`scripts/aw_split.py`，不可重分）：`sealed/agentworld_split/`（0700，已列入 `explicit_deny` 与 `evolver_may_not_read`）。检验集 30 道及其全部变体只在 `test/` 里，驱动必须显式传 `allow_test` 才读；进化、调试、定基线都不得读取或运行检验题。
 - 依赖锁定 `configs/agentworld_lock.json`，每批运行前核对。改了 AgentWorld 的任何部分先跑 `scripts/positive_control_aw.py`（不花额度）；改了禁读名单或沙盒相关的部分再跑 `scripts/positive_control_isolation.py`。
 - 冒烟与定基线 `scripts/aw_baseline.py`（花额度，用户 2026-12-25 批准 1 亿 token），报告 `scripts/aw_report.py`；报告后停下，不开始进化。
+- 运行记录分析（2026-12-26，`docs/AGENTWORLD.md` §7）：`scripts/aw_analyze.py`、`aw_obs_filters.py`、`aw_classify_failures.py`（后者花额度）。"完成前核实"探测（§8）：组 `pi0_verify`，驱动 `scripts/aw_verify.py`（3000 万 token）；"只关聊天、保留转交"的组 `pi0_chatoff` 已实现、未运行。每次调用的完整输入存在运行记录的 `inputs.jsonl.gz`（含观察，不进 git）。

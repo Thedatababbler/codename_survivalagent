@@ -473,3 +473,34 @@
 - 也就是说，在这 8 道题上，路由最多影响约 7 次失败、最多危及 9 次成功；正负都集中在 task 43 和 task 10 两道题上。
 
 按指示，回报后停下，不开始任何运行。
+
+## 8. 人工探测"完成前核实"（2026-12-26，用户指示原文见 `docs/survival_local_handoff.md` §38.5；不进化）
+
+### 8.1 设置
+
+- **新组 `pi0_verify`**：其余与"π_0 广播"完全相同。区别在于智能体第一次调用 `complete` 时，在智能体一侧（`aw_agent.SurvivalAgent._execute_tool_call`）不执行，改为返回下面这段文字：
+
+  ```
+  [COMPLETION CHECK] Your complete call has not ended your part yet. Confirm whether the task is done.
+  Task objective: <题目文件里 objectives.primary 的原文（有 secondary 时附在后面）>
+  Your own inventory now: items: <key xN, ...>; equipped: <...>
+  Call complete again to end your part, or keep acting.
+  ```
+
+  - 背包取自这个智能体自己的观察，与构造它的系统提示用的是同一次调用（半径 64）；不含其他智能体的背包，也不含检查程序的任何信息。
+  - 每个智能体只拦一次，它再次调用 `complete` 才结束。
+  - 被拦下的那一回合不计入动作步数，智能体也不结束（`aw_runner`）。
+  - 每次拦截记入中继的 `events.jsonl`（`complete_intercepted`，含返回的全文）。
+- **"只关聊天、保留转交"开关**（`--no-chat`，组 `pi0_chatoff`）：已实现并通过正对照，**本次不跑**。
+  - 不提供聊天工具，不显示聊天记录；转交保留，其他玩家在观察里照常可见；
+  - 题面末尾加一段说明："Chat is not available … Item transfers to teammates remain available …"；
+  - 上游的 `--no-communication` 连转交一起关，所以两个开关互斥。
+- **完整输入**：从这一批起，每次执行者调用实际送出的全部消息写入运行记录的 `inputs.jsonl.gz`，包括含半径 64 观察和聊天块的系统提示，以及历史；工具列表每个智能体存一次，变化时再存。适用于所有组。
+- **运行**：与定基线相同的 8 道题（9、10、22、25、26、36、37、43），每题 3 次，上限 10⁹，执行者 `claude-sonnet-5-5`，驱动 `scripts/aw_verify.py`（沿用 `aw_baseline` 的循环，不做冒烟）。π_0 广播直接用定基线的 24 次运行作对比。
+- **额度**：3000 万 token。停下只限于：CRITICAL 越界、额度用尽、连续 3 次运行丢失。
+- **正对照**：`scripts/positive_control_aw.py` 19/19 通过，新增 3 项。
+  - 8：每个智能体被拦一次，返回题面目标与它自己的物品、不含队友物品与检查程序的字样，第二次 `complete` 结束，拦截回合不计步；
+  - 9：`pi0_chatoff` 不提供聊天、提供转交、路由器收不到聊天、题面有说明、其他玩家可见；
+  - 10：完整输入逐次保存，系统提示含半径 64 的观察。
+  - 隔离正对照 16/16 通过。
+- **正对照中发现的上游事实**：`sleep` 和聊天都不计入动作步数（上游 `_has_tool_execution` 的指示词里没有 `sleep(`）。

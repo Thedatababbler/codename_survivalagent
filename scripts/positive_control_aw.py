@@ -16,6 +16,13 @@ sandbox, the upstream runner with our adapter in its sandbox as the agent user, 
  6. the runner's sandbox: the runner's policy cannot read the sealed split or the clone, cannot connect to the
     proxy's port, and can connect to its relay's port (control).
  7. the runtime matches the lock (configs/agentworld_lock.json).
+ 8. pi0_verify (2026-12-26): each agent's first complete is answered with the check text (its own inventory from its
+    own observation and the task's objective text), once per agent; the next complete ends it; the check turn is not
+    an action step; the text holds no other agent's items and no checker wording; the relay noted 3 interceptions;
+ 9. pi0_chatoff: chat not offered, transfer offered, no chat at the router, the task prompt says chat is off, other
+    players still in the observation;
+10. every call's full input is saved (inputs.jsonl.gz: one row per executor call, the system prompt carries the
+    radius-64 observation, the tool list stored once per agent).
 
     .venv/bin/python scripts/positive_control_aw.py
 """
@@ -68,7 +75,9 @@ class Fake(BaseHTTPRequestHandler):
         else:
             turn = sum(1 for m in msgs if m["role"] == "assistant")
             system = msgs[0]["content"]
-            SEEN.append({"turn": turn, "tools": tools, "system": system,
+            last = msgs[-1] if msgs and msgs[-1].get("role") == "tool" else {}
+            SEEN.append({"turn": turn, "tools": tools, "system": system, "last_tool": str(last.get("content", "")),
+                         "user": "\n".join(str(m.get("content", "")) for m in msgs if m["role"] == "user"),
                          "notes": sum(1 for m in msgs if m["role"] == "user" and str(m.get("content", "")).startswith("[Context compacted"))})
             if turn == 0 and "chat" in tools:
                 name, args = "chat", {"message": f"hello-{len(SEEN)} from a teammate"}
@@ -151,6 +160,57 @@ def main() -> int:
     rd = RUN.RECORDS / r["batch"] / r["run"]
     ok("chat" not in offered and "transfer_items" not in offered and not (rd / "chats.jsonl").exists() and r.get("runner_exit") == 0,
        f"2. pi0_nocomm: chat and transfer not offered, no chat at the router (offered {sorted(offered)})")
+
+    # 8. pi0_verify
+    import gzip
+    import yaml
+    from survival import aw_score as SCORE
+    CHECK_MARK = "[COMPLETION CHECK]"
+    ok(f'CHECK_MARK = "{CHECK_MARK}"' in (ROOT / "src/survival/aw_agentside/aw_agent.py").read_text(), "8. the marker matches the agent side")
+    tdoc = yaml.safe_load(SCORE.task_files(TASK)[0].read_text())
+    r = one(base, "pi0_verify")
+    rd = RUN.RECORDS / r["batch"] / r["run"]
+    ev = [json.loads(x) for x in (rd / "events.jsonl").read_text().splitlines()] if (rd / "events.jsonl").exists() else []
+    icp = [e for e in ev if e["event"] == "complete_intercepted"]
+    checks = [s["last_tool"] for s in SEEN if CHECK_MARK in s["last_tool"]]
+    per_agent = {}
+    for k in ("agent_1", "agent_2", "agent_3"):
+        per_agent[tdoc[k]["username"]] = {i["item"] for i in tdoc[k]["inventory_items"]}
+    own_ok = other_ok = True
+    for e in icp:
+        mine = per_agent[e["agent"]]
+        others = set().union(*[v for n, v in per_agent.items() if n != e["agent"]]) - mine
+        own_ok &= all(f"{i} x" in e["text"] for i in mine)
+        other_ok &= not any(f"{i} x" in e["text"] for i in others)
+    sealed = ROOT / "outputs" / "aw_sealed" / r["run"] / "checks.jsonl"
+    smsg = [json.loads(x)["message"] for x in sealed.read_text().splitlines()] if sealed.exists() else []
+    no_checker = all(m.split(":")[0] not in e["text"] for e in icp for m in smsg if m)
+    ok(len(icp) == 3 and len({e["agent"] for e in icp}) == 3 and len(checks) == 3
+       and all(tdoc["objectives"]["primary"] in e["text"] for e in icp),
+       f"8. pi0_verify: 3 interceptions, one per agent, each with the objective text ({len(icp)} noted, {len(checks)} seen by the model)")
+    ok(own_ok and other_ok and no_checker, f"8. the check text holds the agent's own items only and no checker wording (own {own_ok}, others absent {other_ok}, checker absent {no_checker})")
+    # upstream counts neither sleep nor chat as an action step; the scripted agents only sleep, chat and complete, so
+    # 0 means the intercepted complete was not counted either (counted, it would give 3)
+    ok(r.get("runner_exit") == 0 and r.get("rounds") == 8 and r.get("actions_upstream") == 0,
+       f"8. the second complete ends each agent; the check turn is not an action step (rounds {r.get('rounds')}, actions {r.get('actions_upstream')})")
+
+    # 10. full inputs
+    rows = []
+    with gzip.open(rd / "inputs.jsonl.gz", "rt") as fh:
+        rows = [json.loads(x) for x in fh]
+    ex = [c for c in calls(r) if c["kind"] == "executor"]
+    ok(len(rows) == len(ex) and all("Environment observation (radius 64)" in str(x["messages"][0]["content"]) for x in rows)
+       and sum(1 for x in rows if "tools" in x) == 3,
+       f"10. every call's full input saved ({len(rows)} rows for {len(ex)} calls; radius-64 observation in each; tools stored once per agent)")
+
+    # 9. pi0_chatoff
+    r = one(base, "pi0_chatoff")
+    offered = {t for s in SEEN for t in s["tools"]}
+    rd = RUN.RECORDS / r["batch"] / r["run"]
+    ok("chat" not in offered and "transfer_items" in offered and not (rd / "chats.jsonl").exists()
+       and all("=== NO CHAT ===" in s["user"] for s in SEEN) and all('"players": [' in s["system"] and '"name": "t09_' in s["system"] for s in SEEN[3:])
+       and r.get("runner_exit") == 0,
+       f"9. pi0_chatoff: chat not offered, transfer offered, no chat at the router, the prompt says so, players visible (offered {sorted(offered)})")
 
     LONG["on"] = True
     r = one(base, "pi0", window=12000)   # task 9: the first calls take 0.45-0.66 of this window; long replies fill it

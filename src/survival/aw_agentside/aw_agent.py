@@ -12,10 +12,16 @@ OpenAI-compatible agent with two methods replaced, nothing else of the upstream 
    relay's router (which records it and decides whether it is delivered); the chat history an agent reads is filtered
    by the router to what this agent may see. With the broadcast route (pi_0's and "no management"'s) the router keeps
    everything: the same as upstream. Every other endpoint goes to the game server unchanged.
+3. ``_execute_tool_call``, only with ``verify_complete`` set (group "pi_0 + verify before complete", user decision
+   2026-12-26, docs/AGENTWORLD.md section 8): the first ``complete`` an agent calls is not carried out. The tool result
+   is instead this agent's own inventory, read from its own observation (the same call that builds its system
+   prompt), and the task's objective text as the task file states it; the agent is asked to confirm. Its next
+   ``complete`` is carried out as upstream. Once per agent. Nothing from a checker or from another agent goes in.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Dict, List, Optional
 
@@ -29,6 +35,29 @@ RELAY = os.environ.get("AW_RELAY", "")
 _TOKEN = os.environ.get("AW_RELAY_TOKEN", "")
 _session = requests.Session()
 _session.trust_env = False            # never through a proxy variable: the relay is on this machine
+
+
+CHECK_MARK = "[COMPLETION CHECK]"
+
+
+def check_text(objective: str, observation: str) -> str:
+    """The text returned for an intercepted first ``complete``: the objective as written and this agent's own
+    inventory from its own observation. Facts only."""
+    inv = "unavailable (the observation could not be read)"
+    try:
+        _, _, payload = observation.partition(": ")
+        data = json.loads(payload)
+        items = (data.get("inventory") or {}).get("items") or []
+        equipped = (data.get("inventory") or {}).get("equipped") or []
+        held = ", ".join(f"{i.get('key')} x{i.get('count', 1)}" for i in items) or "(empty)"
+        worn = ", ".join(str(e.get("key") or e.get("name") or e) for e in equipped if isinstance(e, dict)) or "(none)"
+        inv = f"items: {held}; equipped: {worn}"
+    except Exception:
+        pass
+    return (f"{CHECK_MARK} Your complete call has not ended your part yet. Confirm whether the task is done.\n"
+            f"Task objective: {objective}\n"
+            f"Your own inventory now: {inv}\n"
+            "Call complete again to end your part, or keep acting.")
 
 
 class AgentStop(Exception):
@@ -77,6 +106,17 @@ class SurvivalAgent(OpenAIAgent):
         tools.agent_name = str(username)
         self.game_tools = tools
         self.relay_agent = str(username)
+        self.verify_complete = False      # set by aw_runner for the group "pi_0 + verify before complete"
+        self.objective_text = ""
+        self.complete_checked = False
+
+    def _execute_tool_call(self, tool_call: Dict[str, Any]) -> str:
+        if self.verify_complete and not self.complete_checked and tool_call.get("name") == "complete":
+            self.complete_checked = True
+            text = check_text(self.objective_text, self.game_tools.observe_environment({"radius": 64}))
+            relay("/note", {"agent": self.relay_agent, "event": "complete_intercepted", "text": text}, 60)
+            return text
+        return super()._execute_tool_call(tool_call)
 
     def _make_api_call(self, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
         d = relay("/v1/call", {"agent": self.relay_agent, "messages": messages, "tools": self.tools}, 7200)

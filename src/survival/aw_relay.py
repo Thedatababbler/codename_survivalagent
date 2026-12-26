@@ -28,6 +28,8 @@ this relay, on a loopback port of the run's own (outside every port other confin
 from __future__ import annotations
 
 import hmac
+import gzip
+import hashlib
 import json
 import threading
 import time
@@ -166,6 +168,7 @@ class Relay:
         self.book = COST.Book(prices)
         self.lock = threading.RLock()
         self.agents: dict[str, AgentContext] = {}
+        self._tools_seen: dict[str, str] = {}
         self.counts = {"calls": 0, "over_window": 0, "skipped": 0, "lost_calls": 0, "multi_tool_calls": 0, "chats": 0,
                        "chat_views": 0, "checks": 0, "stops": 0, "summary_calls": 0, "overruns": 0}
         self.server: ThreadingHTTPServer | None = None
@@ -312,6 +315,7 @@ class Relay:
             wire = [{k: m[k] for k in WIRE_KEYS if k in m} for m in ctx.messages]
             req = {"model": self.model, "messages": wire, "tools": tools, "tool_choice": "required",
                    "parallel_tool_calls": False, "max_tokens": MAX_TOKENS}
+            self._save_input(name, ctx.n_calls + 1, wire, tools)
             t0 = time.time()
             try:
                 resp = self._service("executor", req)
@@ -349,6 +353,23 @@ class Relay:
                                "server_in": u.get("prompt_tokens"), "server_out": u.get("completion_tokens"), "usage": u,
                                "finish": (resp.get("choices") or [{}])[0].get("finish_reason"), "seconds": round(time.time() - t0, 2)})
             return {"response": resp}
+
+    def _save_input(self, name: str, call: int, wire: list[dict], tools: list) -> None:
+        """The full input this call sends (system prompt with the radius-64 observation, chat block, history), as the
+        model service receives it; the tool list once per agent and whenever it changes (user decision 2026-12-26)."""
+        sha = hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest()[:16]
+        row: dict[str, Any] = {"agent": name, "call": call, "tools_sha": sha, "messages": wire}
+        if self._tools_seen.get(name) != sha:
+            self._tools_seen[name] = sha
+            row["tools"] = tools
+        with gzip.open(self.dir / "inputs.jsonl.gz", "at", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def note(self, name: str, event: str, text: str) -> dict:
+        with self.lock:
+            self.counts[event] = self.counts.get(event, 0) + 1
+            self.log("events", {"agent": name, "event": event, "call": self._context(name).n_calls, "text": text})
+        return {"ok": True}
 
     # ------------------------------------------------------------------ chat, checks
 
@@ -396,6 +417,8 @@ class Relay:
                         out = relay.chat_post(str(body["agent"]), str(body.get("message", "")), bool(body.get("global")))
                     elif self.path == "/chat/view":
                         out = relay.chat_view(str(body["agent"]), list(body.get("messages") or []))
+                    elif self.path == "/note":
+                        out = relay.note(str(body["agent"]), str(body.get("event", ""))[:64], str(body.get("text", ""))[:4000])
                     elif self.path == "/check":
                         out = relay.early_check(dict(body.get("trajectory") or {}))
                     else:

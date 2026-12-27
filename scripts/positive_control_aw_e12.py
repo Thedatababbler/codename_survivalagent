@@ -72,7 +72,7 @@ def main() -> int:
     ok(bool(AWP.function_problems("remind_turn", "def remind_turn(state):\n    return 'Bring the blueberry to the team.'\n", vocab)),
        "4. an item word in a text is refused")
     ok(bool(AWP.function_problems("remind_turn", "def remind_turn(state):\n    return 'Ask the forager first.'\n", vocab)),
-       "4. a role word in a text is refused")
+       "4. a role word in a text is refused (the word list, used up to g05)")
     ok(not AWP.function_problems("remind_turn", "def remind_turn(state):\n    return 'Compare what you hold with the objective before you end your part.'\n", vocab),
        "4. plain wording passes")
     for src, what in (("def remind_turn(state):\n    import os\n    return None\n", "import"),
@@ -198,6 +198,34 @@ def main() -> int:
     r = Raising()
     why = r.pool([{"combo": "g01", "task": t_, "phase": "gate", "rep": 0} for t_ in (1, 3, 8, 9)])
     ok("cannot be retried" in why and r.probes == 0, f"11. driver errors stop the evolution: {why!r}, probes {r.probes}")
+
+    # 12. the term check from g06 on (2026-12-27): complete names only; a word that is only part of a name passes
+    terms = AWP.name_terms(ROOT / "runtime/agentworld/app/packages/server/data", [S.task_files(t_)[0] for t_ in tasks],
+                           ROOT / "runtime/agentworld/app/packages/common/network/modules.ts")
+
+    def refused(text, fn="remind_turn"):
+        return bool(AWP.function_problems(fn, f"def {fn}(state):\n    return {text!r}\n", terms))
+
+    for text, what in (("Bring the blueberry to the team.", "a one-word item name"),
+                       ("Ask Another Village Girl for help.", "a complete name of several words (a character)"),
+                       ("Watch out for the Spooky  Skeleton.", "a creature's complete name, spaced oddly"),
+                       ("Ask t03_miner_agent first.", "an agent's complete user name"),
+                       ("Raise smithing before the end.", "a skill"),
+                       ("Go back to mudwich.", "a place"),
+                       ("Bring two blueberries.", "an item name in the plural")):
+        ok(refused(text), f"12. refused: {what}")
+    ok(bool(AWP.function_problems("remind_turn", "def remind_turn(state):\n    blueberry = 1\n    return None\n", terms)),
+       "12. refused: an item name as a variable name")
+    for text, what in (("Another check: keep working on the gap.", "'another', 'working'"),
+                       ("Finish gathering before you end.", "'gathering'"),
+                       ("A spooky hint: check the village first.", "'spooky', 'village' (parts of names)")):
+        ok(not refused(text), f"12. passes: {what}")
+    old = [w for w in ("another", "working", "gathering") if w in vocab]
+    ok(len(old) == 3 and "another village girl" in terms and "another" not in terms,
+       f"12. the old list held {old}; the new one holds the whole phrase only")
+    drv = (ROOT / "scripts" / "aw_e12.py").read_text()
+    ok("self.terms if new else self.vocab" in drv and '"complete_names_from"' in drv,
+       "12. the driver uses the new check from the recorded generation on, the old one before")
 
     print(json.dumps({"failed": FAILS}))
     return 1 if FAILS else 0

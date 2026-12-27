@@ -392,7 +392,9 @@ class Driver:
                     if len(changed) > self.s["max_changed"]:
                         problems.append(f"{len(changed)} functions changed; at most {self.s['max_changed']}")
                     for fn in changed:
-                        problems += AWP.function_problems(fn, props[fn], self.vocab)
+                        rule = self.state.get("terms_rule") or {}
+                        new = rule and int(cid[1:]) >= int(rule["complete_names_from"][1:])
+                        problems += AWP.function_problems(fn, props[fn], self.terms if new else self.vocab)
                     if not problems:
                         cand = {**psrc, **{fn: props[fn] for fn in changed}}
                         samples = self.samples(parent)
@@ -539,6 +541,16 @@ def main() -> int:
     from survival import aw_score as S
 
     d.vocab = AWP.vocabulary(ROOT / "runtime/agentworld/app/packages/server/data", [S.task_files(t)[0] for t in d.tasks])
+    # the proposals' term check, from 2026-12-27 (g06 on): complete names only (docs/AGENTWORLD.md section 9.4);
+    # the check of the evolver's own input keeps the word list above
+    d.terms = AWP.name_terms(ROOT / "runtime/agentworld/app/packages/server/data", [S.task_files(t)[0] for t in d.tasks],
+                             ROOT / "runtime/agentworld/app/packages/common/network/modules.ts")
+    if not d.state.get("terms_rule"):
+        nxt = 1 + max([int(h["generation"][1:]) for h in d.state["history"]] or [0])
+        if d.state.get("pending"):
+            nxt = int(d.state["pending"]["generation"][1:]) + (1 if d.state["pending"].get("changed") else 0)
+        d.state["terms_rule"] = {"complete_names_from": f"g{nxt:02d}", "set": now()}
+        d.save()
     est = estimate(d)
     d.state["estimate"] = d.state.get("estimate") or est
     log("ESTIMATE " + json.dumps(est))

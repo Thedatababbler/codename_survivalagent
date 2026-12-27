@@ -129,6 +129,65 @@ def vocabulary(game_data: Path, task_files: list[Path]) -> set[str]:
     return {w for w in words if len(w) >= 3 and w not in STOP_WORDS and not w.isdigit()}
 
 
+def name_terms(game_data: Path, task_files: list[Path], skills_source: Path | None = None) -> set[str]:
+    """The names a function's texts may not hold (2026-12-27 user decision, docs/AGENTWORLD.md section 9.4): each one
+    a complete name of the game or of the tasks, lowercased, its words joined by one space. A one-word name is a term
+    by itself; a name of several words is a term only as the whole phrase, so a word that is merely part of a name
+    ('another' of 'Another Village Girl') is not one. Sources: the keys and names of items, creatures and characters,
+    the game's skills, the warp places of the map, the evolution tasks' names, their agents' user names and skills.
+    One-word names in STOP_WORDS (the game's mechanics words the interface itself uses) and shorter than 3 letters are
+    left out, as before."""
+    import yaml
+
+    names: set[str] = set()
+
+    def add(s: str) -> None:
+        words = re.findall(r"[a-z0-9]+", str(s).lower())
+        if words:
+            names.add(" ".join(words))
+
+    gd = Path(game_data)
+    for f in ("items.json", "mobs.json", "npcs.json"):
+        p = gd / f
+        if not p.is_file():
+            continue
+        for k, v in json.loads(p.read_text()).items():
+            add(k)
+            if isinstance(v, dict) and isinstance(v.get("name"), str):
+                add(v["name"])
+    world = gd / "map" / "world.json"
+    if world.is_file():
+        for a in (json.loads(world.read_text()).get("areas") or {}).get("warps") or []:
+            if isinstance(a, dict) and a.get("name"):
+                add(a["name"])
+    if skills_source is not None and Path(skills_source).is_file():
+        m = re.search(r"enum Skills \{([^}]*)\}", Path(skills_source).read_text())
+        for s in re.findall(r"^\s*([A-Za-z]+)\s*,?", m.group(1) if m else "", re.M):
+            add(s)
+    for f in task_files:
+        d = yaml.safe_load(Path(f).read_text()) or {}
+        add((d.get("task") or {}).get("name", ""))
+        for k, v in d.items():
+            if re.fullmatch(r"agent_\d+", str(k)) and isinstance(v, dict):
+                add(v.get("username", ""))
+                for s in v.get("skill_levels") or {}:
+                    add(s)
+    out = set()
+    for n in names:
+        if " " not in n and (len(n) < 3 or n in STOP_WORDS or n.isdigit()):
+            continue
+        out.add(n)
+    return out
+
+
+def _term_pattern(term: str) -> str:
+    words = term.split(" ")
+    last = words[-1]
+    tail = rf"(?:{re.escape(last)}(?:s|es)?|{re.escape(last[:-1])}ies)" if last.endswith("y") and len(last) > 2 else rf"{re.escape(last)}(?:s|es)?"
+    body = r"[^a-z0-9]+".join([re.escape(w) for w in words[:-1]] + [tail])
+    return rf"(?<![a-z0-9]){body}(?![a-z0-9])"
+
+
 def function_problems(name: str, source: str, forbidden: set[str]) -> list[str]:
     """Before a function is written: the syntax whitelist, then the texts it holds (no task term, no tag)."""
     if name not in FUNCTIONS:
@@ -138,14 +197,14 @@ def function_problems(name: str, source: str, forbidden: set[str]) -> list[str]:
         return bad
     out = []
     for ident in sorted(AST.identifiers(source)):
-        parts = {ident.lower(), *ident.lower().split("_")}
-        hit = sorted(parts & forbidden)
+        spaced = " ".join(p for p in ident.lower().split("_") if p)
+        hit = sorted(w for w in forbidden if w == ident.lower() or re.search(_term_pattern(w), spaced))
         if hit:
             out.append(f"{name}: the name {ident!r} uses a task term ({hit[0]})")
     for lit in AST.literals(source):
         low = lit.lower()
         for w in sorted(forbidden):
-            if re.search(rf"(?<![a-z]){re.escape(w)}(?:s|es)?(?![a-z])", low):
+            if re.search(_term_pattern(w), low):
                 out.append(f"{name}: a text uses a task term ({w!r})")
                 break
         if _TAG.search(lit):

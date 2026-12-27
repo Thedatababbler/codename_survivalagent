@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import sys
 from pathlib import Path
 
@@ -151,6 +152,52 @@ def main() -> int:
     ctl = [r for r in d.state["runs"] if r["combo"] == "control"]
     ok(len(p0) == 25 and len({r["task"] for r in p0}) == 9 and len(ctl) == 24 and all(r["cost"] > 0 for r in p0 + ctl),
        f"9. taken over: {len(p0)} pi_0 runs on {len({r['task'] for r in p0})} tasks, {len(ctl)} control runs")
+
+    # 10. the cost limit of a gate run is 3 x C, which the ledger must take (2026-12-27: 3 x 141010.7 was refused)
+    from survival.cost import units, PriceError
+    st = json.loads((ROOT / "outputs" / "aw_e12" / "state.json").read_text()) if (ROOT / "outputs" / "aw_e12" / "state.json").exists() else {}
+    cs = [float(v) for v in (st.get("C") or {}).values()] + [141010.7, 288969.6, 33982.4, 0.1, 1 / 3]
+    bad_raw, bad_new = 0, 0
+    for c in cs:
+        try:
+            units(E.SETTINGS["cost_factor"] * c, "cost_limit")
+        except PriceError:
+            bad_raw += 1
+        try:
+            units(round(E.SETTINGS["cost_factor"] * c, 4), "cost_limit")
+        except PriceError:
+            bad_new += 1
+    src = (ROOT / "scripts" / "aw_e12.py").read_text()
+    ok(bad_raw > 0 and bad_new == 0 and 'round(self.s["cost_factor"] * self.C()[task], 4)' in src,
+       f"10. cost limits: {bad_raw} of {len(cs)} unrounded refused, {bad_new} rounded refused; the driver rounds")
+
+    # 11. a run that raises in the driver is not paused and retried forever: three in a row stop the evolution
+    class Raising(D.Driver):
+        def __init__(self):
+            self.parallel, self.lock, self.probes = 2, threading.Lock(), 0
+            self.state = {"stopped": None, "runs": [], "used": 0, "evolver": {"input_tokens": 0, "output_tokens": 0},
+                          "classifier": {"tokens": 0}}
+            self.s = dict(E.SETTINGS)
+
+        def one(self, job):
+            raise ValueError("refused before the run")
+
+        def probe(self):
+            self.probes += 1
+            return True
+
+        def done(self, job):
+            return False
+
+        def save(self):
+            pass
+
+        def largest(self):
+            return 0
+
+    r = Raising()
+    why = r.pool([{"combo": "g01", "task": t_, "phase": "gate", "rep": 0} for t_ in (1, 3, 8, 9)])
+    ok("cannot be retried" in why and r.probes == 0, f"11. driver errors stop the evolution: {why!r}, probes {r.probes}")
 
     print(json.dumps({"failed": FAILS}))
     return 1 if FAILS else 0

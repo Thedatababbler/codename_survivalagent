@@ -158,7 +158,7 @@ class Driver:
             res = RUN.run_one(batch="aw-e12-control", task=task, group="pi0_verify", cost_limit=self.s["big_limit"], rep=rep, model=MODEL)
         else:
             src = self.state["combos"][combo]["sources"]
-            limit = self.s["big_limit"] if phase == "C" else self.s["cost_factor"] * self.C()[task]
+            limit = self.s["big_limit"] if phase == "C" else round(self.s["cost_factor"] * self.C()[task], 4)  # the ledger takes at most four decimals
             res = RUN.run_one(batch=f"aw-e12-{combo}", task=task, group="e12", cost_limit=limit, rep=rep, model=MODEL,
                               team_functions=src, label=combo)
         row = {"phase": phase, "combo": combo, "rep": rep, **row_of(res, self.prices)}
@@ -191,6 +191,7 @@ class Driver:
         """Run the jobs not done yet; a lost run is run again. Returns a stop reason or ''."""
         queue = [j for j in jobs if not self.done(j)]
         lost_in_row = 0
+        errors_in_row = 0   # the driver's own errors (a run that raised before it could run): never paused and retried
         with ThreadPoolExecutor(self.parallel) as ex:
             running: dict = {}
             while queue or running:
@@ -211,7 +212,13 @@ class Driver:
                         row = f.result()
                     except Exception as e:
                         log(f"ERROR {j}: {type(e).__name__}: {e}")
-                        row = {"lost": True, "critical": []}
+                        row = {"lost": True, "critical": [], "error": True}
+                        errors_in_row += 1
+                        if errors_in_row >= 3 and not self.state.get("stopped"):
+                            self.state["stopped"] = f"three runs in a row raised in the driver ({type(e).__name__}): cannot be retried"
+                            self.save()
+                    else:
+                        errors_in_row = 0
                     if row.get("critical"):
                         self.state["stopped"] = f"CRITICAL in {row.get('run')}"
                         self.save()

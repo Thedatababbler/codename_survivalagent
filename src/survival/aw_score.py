@@ -72,6 +72,15 @@ def task_files(n: int, *, allow_test: bool = False) -> tuple[Path, Path, Path, s
     """(task YAML, checker, verifier_utils.py, task key) of main task ``n`` from the sealed split; ``n`` > 100: the
     chosen variant of evolution task ``n`` - 100 (``scripts/aw_variants.py``)."""
     m = manifest()
+    if n > 100 and n - 100 in m["test"]:               # e12 test (2026-12-28): the chosen variant of test task n - 100
+        if not allow_test:
+            raise ScoreError(f"task {n} is the variant of a test task: read only by a test run (allow_test)")
+        d = SPLIT / "test"
+        v = json.loads((SPLIT / "test_variants.json").read_text())["variants"][str(n)]
+        y, ck = d / v["yaml"], d / v["checker"]
+        if not y.is_file() or not ck.is_file():
+            raise ScoreError(f"task {n}: the variant's files are missing from the sealed split")
+        return y, ck, d / "verifier_utils.py", v["yaml"].split("__")[-1][:-5]
     if n > 100:                                        # e12 (2026-12-26): the variant of evolution task n - 100
         if n - 100 not in m["evo"]:
             raise ScoreError(f"task {n} is not the variant of an evolution task")
